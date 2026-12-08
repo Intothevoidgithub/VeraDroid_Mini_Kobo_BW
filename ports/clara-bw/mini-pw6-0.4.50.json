@@ -1,0 +1,16 @@
+{
+  "build": "0.4.50",
+  "host_tools": {
+    "version": "1.3.3",
+    "url": "https://github.com/scokyfei/Veradroid-Libra2/releases/download/v1.3.3/Veradroid-Libra2-1.3.3-full.zip",
+    "sha256": "d381d7e1ebcae9fc1858b3dea905c46c564eeae5e91a0890b26c826a4edbdd96"
+  },
+  "families": {
+    "pw6": {
+      "version": "0.1.0",
+      "url": "https://veradroid.wenjin.jp/bundles/veradroid-mini-pw6-0.1.0.tar.gz?v=f8651cf2",
+      "sha256": "f8651cf299e0f45a3df9217b27df3127919e337ce00ee222c6e5a58174b39341",
+      "size": 161315485
+    }
+  }
+}
