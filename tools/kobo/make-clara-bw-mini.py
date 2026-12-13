@@ -100,10 +100,16 @@ def assemble(host_tools: Path, mini_bundle: Path, epd: Path, output: Path,
         verify_rootfs(rootfs)
         (target / "CLARA_BW_MINI").touch()
         (target / "CLARA_BW_EXPERIMENTAL").touch()
-        (target / "VERSION").write_text(f"0.1.0-clara-bw-mini-{build}\n")
+        (target / "VERSION").write_text(f"0.2.0-clara-bw-mini-{build}\n")
+        (target / "apps").mkdir(exist_ok=True)
+        mini_wifi = PORT / "device/MiniWifi.apk"
+        if mini_wifi.is_file():
+            shutil.copyfile(mini_wifi, target / "apps/MiniWifi.apk")
         if weread_apk is not None:
-            (target / "apps").mkdir()
             shutil.copyfile(weread_apk, target / "apps/WeRead.apk")
+        saver_dir = PORT / "device/screensaver"
+        if saver_dir.is_dir():
+            shutil.copytree(saver_dir, target / "screensaver", dirs_exist_ok=True)
 
         menu = device / "nm"
         menu.mkdir()

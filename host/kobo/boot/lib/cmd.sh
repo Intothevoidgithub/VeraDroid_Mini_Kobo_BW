@@ -64,40 +64,65 @@ wifi_scan() {
     kfb_replace_file "$_tp" "$X/ctl/wifi.scan" 0644
 }
 
+wifi_hex_decode() {
+    awk -v h="$1" 'BEGIN {
+        hx = "0123456789abcdef"
+        for (i = 1; i <= length(h); i += 2) {
+            hi = index(hx, substr(h, i, 1)) - 1
+            lo = index(hx, substr(h, i + 1, 1)) - 1
+            if (hi >= 0 && lo >= 0) printf "%c", hi * 16 + lo
+        }
+    }'
+}
+
+wifi_hex_to_wpa_esc() {
+    awk -v h="$1" 'BEGIN {
+        hx = "0123456789abcdef"
+        for (i = 1; i <= length(h); i += 2) {
+            c = substr(h, i, 2)
+            hi = index(hx, substr(c, 1, 1)) - 1
+            lo = index(hx, substr(c, 2, 1)) - 1
+            v = hi * 16 + lo
+            if (v >= 32 && v <= 126 && v != 92 && v != 34) printf "%c", v
+            else printf "\\x%s", c
+        }
+    }'
+}
+
 wifi_connect() {
     rm -f "$X/ctl/wifi.result" 2>/dev/null || true
     hex=$1
     case "$hex" in ''|*[!0-9a-f]*) wifi_result ok=0 "error=bad name"; return 1 ;; esac
-    want=$(printf "$(printf '%s' "$hex" | sed 's/../\\x&/g')")
+    want=$(wifi_hex_decode "$hex")
+    wpa_esc=$(wifi_hex_to_wpa_esc "$hex")
     psk=
     if [ -f "$W/wifi.psk" ]; then
         read -r phn php < "$W/wifi.psk" 2>/dev/null || true
         rm -f "$W/wifi.psk"
         if [ "$phn" = "$hex" ] && [ -n "$php" ]; then
-            psk=$(printf "$(printf '%s' "$php" | sed 's/../\\x&/g')")
+            psk=$(wifi_hex_decode "$php")
         fi
     fi
     ok_sel=0
     if [ -n "$psk" ]; then
-        kobo_wifi_connect_new "$want" "$psk" && ok_sel=1
-    elif kobo_wifi_select "$want"; then
+        kobo_wifi_connect_new "$want" "$psk" "$hex" "$wpa_esc" && ok_sel=1
+    elif kobo_wifi_select "$want" "$wpa_esc"; then
         ok_sel=1
     else
         # Open network not yet saved
-        kobo_wifi_connect_new "$want" "" && ok_sel=1
+        kobo_wifi_connect_new "$want" "" "$hex" "$wpa_esc" && ok_sel=1
     fi
     if [ "$ok_sel" = 1 ]; then
-        i=0
-        while [ $i -lt 25 ]; do
-            sleep 1; i=$((i + 1))
-            [ "$(kobo_wifi_current)" = "$want" ] && [ -n "$(kobo_wifi_ip)" ] && break
-        done
+        if kobo_wifi_wait_assoc 15; then
+            kobo_wifi_dhcp >/dev/null 2>&1 || true
+        fi
         cur=$(kobo_wifi_current)
         ip=$(kobo_wifi_ip)
-        if [ "$cur" = "$want" ] && [ -n "$ip" ]; then
+        if { [ "$cur" = "$want" ] || [ "$cur" = "$wpa_esc" ]; } && [ -n "$ip" ]; then
             hostnet_write 2>/dev/null || true
+            dns_apply 2>/dev/null || true
             wifi_result ok=1 "essid=$hex"
-        elif [ "$cur" = "$want" ]; then
+        elif [ "$cur" = "$want" ] || [ "$cur" = "$wpa_esc" ]; then
             wifi_result ok=0 "error=dhcp" "essid=$hex"
         else
             wifi_result ok=0 "error=timeout" "essid=$hex"
@@ -106,6 +131,224 @@ wifi_connect() {
         wifi_result ok=0 "error=create" "essid=$hex"
     fi
     wifi_list; status_write
+}
+
+# ---- Dedicated lightweight IPC for MiniWifi (com.veradroid.wifi) ----
+wifi_ui_uid() {
+    awk '$1 == "com.veradroid.wifi" { print $2; exit }' "$SYS/data/system/packages.list" 2>/dev/null
+}
+
+wifi_ui_status_write() {
+    [ -d "$X/wifi" ] || return 0
+    _wus=$(mktemp "$W/wifi.uist.XXXXXX") || return 0
+    {
+        printf 'ts=%s\n' "$(date +%s)"
+        printf 'enabled=%s\n' "$(kobo_wifi_enabled)"
+        printf 'state=%s\n' "$(kobo_wifi_state)"
+        printf 'ssid=%s\n' "$(kobo_wifi_current)"
+        printf 'ip=%s\n' "$(kobo_wifi_ip)"
+    } > "$_wus" 2>/dev/null && kfb_replace_file "$_wus" "$X/wifi/status" 0644 || rm -f "$_wus"
+}
+
+wifi_ui_result_write() { # $1=busy(0|1) $2=ok(0|1) $3=msg
+    [ -d "$X/wifi" ] || return 0
+    _wur=$(mktemp "$W/wifi.uires.XXXXXX") || return 0
+    {
+        printf 'ts=%s\n' "$(date +%s)"
+        printf 'busy=%s\n' "$1"
+        printf 'ok=%s\n' "$2"
+        printf 'msg=%s\n' "$3"
+    } > "$_wur" 2>/dev/null && kfb_replace_file "$_wur" "$X/wifi/result" 0644 || rm -f "$_wur"
+}
+
+wifi_ui_scan_write() {
+    [ -d "$X/wifi" ] || return 0
+    _wusc=$(mktemp "$W/wifi.uiscan.XXXXXX") || return 0
+    {
+        printf '#ts=%s\n' "$(date +%s)"
+        if [ "$(kobo_wifi_enabled)" = 1 ]; then
+            kobo_wifi_scan 2>/dev/null || true
+        fi
+    } > "$_wusc" 2>/dev/null && kfb_replace_file "$_wusc" "$X/wifi/scan" 0644 || rm -f "$_wusc"
+}
+
+wifi_ui_handle() { # $1=op $2=arg1 $3=arg2
+    _op=$1; _a1=$2; _a2=$3
+    case "$_op" in
+        status)
+            wifi_ui_status_write ;;
+        scan)
+            wifi_ui_result_write 1 1 "正在扫描附近 Wi-Fi…"
+            if [ "$(kobo_wifi_enabled)" != 1 ]; then
+                kobo_wifi_radio_on >/dev/null 2>&1 || true
+            fi
+            wifi_ui_scan_write
+            wifi_ui_status_write
+            _cnt=$(awk 'NR > 1 && NF >= 5 { n++ } END { print n + 0 }' "$X/wifi/scan" 2>/dev/null)
+            if [ "${_cnt:-0}" -gt 0 ]; then
+                wifi_ui_result_write 0 1 "扫描完成，发现 ${_cnt} 个网络"
+            else
+                wifi_ui_result_write 0 0 "未扫描到网络，请点「重置芯片」后重试"
+            fi ;;
+        on)
+            wifi_ui_result_write 1 1 "正在开启 Wi-Fi 并重连…"
+            if kobo_wifi_set 1; then
+                hostnet_write 2>/dev/null || true
+                dns_apply 2>/dev/null || true
+                status_write
+                wifi_ui_status_write
+                wifi_ui_scan_write
+                wifi_ui_result_write 0 1 "Wi-Fi 已连接 ($(kobo_wifi_ip))"
+            else
+                status_write
+                wifi_ui_status_write
+                wifi_ui_scan_write
+                wifi_ui_result_write 0 0 "Wi-Fi 已开启但未自动连上，请从列表选择网络"
+            fi ;;
+        off)
+            wifi_ui_result_write 1 1 "正在关闭 Wi-Fi…"
+            kobo_wifi_set 0 >/dev/null 2>&1 || true
+            hostnet_write 2>/dev/null || true
+            status_write
+            wifi_ui_status_write
+            wifi_ui_scan_write
+            wifi_ui_result_write 0 1 "Wi-Fi 已关闭" ;;
+        reset)
+            wifi_ui_result_write 1 1 "正在重置 Clara BW Wi-Fi 芯片（约 5 秒）…"
+            if kobo_wifi_reset; then
+                wifi_ui_scan_write
+                wifi_ui_status_write
+                status_write
+                _cnt=$(awk 'NR > 1 && NF >= 5 { n++ } END { print n + 0 }' "$X/wifi/scan" 2>/dev/null)
+                wifi_ui_result_write 0 1 "芯片重置完成，发现 ${_cnt:-0} 个网络"
+            else
+                wifi_ui_status_write
+                wifi_ui_result_write 0 0 "芯片重置失败，请再试一次"
+            fi ;;
+        connect)
+            case "$_a1" in ''|*[!0-9a-f]*) wifi_ui_result_write 0 0 "网络名称格式无效"; return 1 ;; esac
+            want=$(wifi_hex_decode "$_a1")
+            wpa_esc=$(wifi_hex_to_wpa_esc "$_a1")
+            psk=
+            _is_open=0
+            if [ "$_a2" = OPEN ]; then
+                _is_open=1
+            elif [ -n "$_a2" ]; then
+                case "$_a2" in *[!0-9a-f]*) wifi_ui_result_write 0 0 "密码编码无效"; return 1 ;; esac
+                psk=$(wifi_hex_decode "$_a2")
+            fi
+            wifi_ui_result_write 1 1 "正在关联路由器…"
+            _ok_sel=0
+            if [ -n "$psk" ]; then
+                kobo_wifi_connect_new "$want" "$psk" "$_a1" "$wpa_esc" && _ok_sel=1
+            elif [ "$_is_open" = 1 ]; then
+                kobo_wifi_connect_new "$want" "" "$_a1" "$wpa_esc" && _ok_sel=1
+            elif kobo_wifi_select "$want" "$wpa_esc"; then
+                _ok_sel=1
+            else
+                kobo_wifi_connect_new "$want" "" "$_a1" "$wpa_esc" && _ok_sel=1
+            fi
+            if [ "$_ok_sel" != 1 ]; then
+                wifi_ui_status_write
+                wifi_ui_result_write 0 0 "写入网络配置失败，请先点「重置芯片」"
+                return 1
+            fi
+            if ! kobo_wifi_wait_assoc 15; then
+                # Retry once after active scan nudge on flaky MTK radio
+                wpa_cli -i wlan0 scan >/dev/null 2>&1 || true
+                wpa_cli -i wlan0 reassociate >/dev/null 2>&1 || true
+                if ! kobo_wifi_wait_assoc 8; then
+                    wifi_ui_status_write
+                    wifi_ui_result_write 0 0 "关联失败（密码错误或信号弱，可点「重置芯片」重试）"
+                    return 1
+                fi
+            fi
+            wifi_ui_result_write 1 1 "已关联，正在获取 IP 地址…"
+            if kobo_wifi_dhcp; then
+                hostnet_write 2>/dev/null || true
+                dns_apply 2>/dev/null || true
+                status_write
+                wifi_ui_status_write
+                wifi_ui_scan_write
+                wifi_ui_result_write 0 1 "连接成功 ($(kobo_wifi_ip))"
+            else
+                status_write
+                wifi_ui_status_write
+                wifi_ui_result_write 0 0 "已关联但获取 IP 失败，请重试或点「重置芯片」"
+            fi ;;
+        forget)
+            case "$_a1" in ''|*[!0-9a-f]*) wifi_ui_result_write 0 0 "网络名称格式无效"; return 1 ;; esac
+            want=$(wifi_hex_decode "$_a1")
+            wpa_esc=$(wifi_hex_to_wpa_esc "$_a1")
+            wifi_ui_result_write 1 1 "正在忘记该网络…"
+            if kobo_wifi_forget "$want" "$wpa_esc"; then
+                wifi_ui_scan_write
+                wifi_ui_status_write
+                status_write
+                wifi_ui_result_write 0 1 "已忘记该网络"
+            else
+                wifi_ui_result_write 0 0 "未能移除该网络（可能未保存）"
+            fi ;;
+    esac
+}
+
+wifi_ui_ensure() {
+    _wuid=$(wifi_ui_uid)
+    case "$_wuid" in ''|*[!0-9]*) return 1 ;; esac
+    mkdir -p "$X/wifi" 2>/dev/null || return 1
+    chown "0:$_wuid" "$X/wifi" 2>/dev/null || true
+    chmod 0750 "$X/wifi" 2>/dev/null || true
+    if [ ! -p "$X/wifi/cmd" ]; then
+        rm -f "$X/wifi/cmd" 2>/dev/null || true
+        mkfifo -m 0660 "$X/wifi/cmd" 2>/dev/null || return 1
+    fi
+    chown "0:$_wuid" "$X/wifi/cmd" 2>/dev/null || true
+    chmod 0660 "$X/wifi/cmd" 2>/dev/null || true
+    if ! alive "$W/wifi.ui.pid"; then
+        (
+            trap 'exec 5>&- 5<&- 2>/dev/null; exit 0' TERM INT
+            exec 5<>"$X/wifi/cmd" || exit 1
+            while read -r _wop _wa1 _wa2 <&5; do
+                [ -n "$_wop" ] || continue
+                wifi_ui_handle "$_wop" "$_wa1" "$_wa2" >>"$LOG" 2>&1
+            done
+        ) </dev/null 3>&- >>"$LOG" 2>&1 &
+        echo $! > "$W/wifi.ui.pid"
+    fi
+    wifi_ui_status_write
+    return 0
+}
+
+mini_wifi_open() {
+    local result in_pref
+    if ! pkg_installed com.veradroid.wifi; then
+        t 'mini: com.veradroid.wifi not installed yet'
+        return 1
+    fi
+    wifi_ui_ensure 2>/dev/null || true
+    t 'mini: wifi picker requested'
+    input_launch_uncap
+    in_pref=$(vd_in 2>/dev/null || true)
+    if [ -n "$in_pref" ]; then
+        result=$(vd_timeout 5 $in_pref /system/bin/service call activity 3 \
+            null i32 -1 \
+            i32 -1 i32 0 i32 -1 i32 335544320 i32 -1 \
+            s16 com.veradroid.wifi s16 com.veradroid.wifi.WifiActivity \
+            i32 0 i32 0 i32 0 i32 0 i32 -2 i32 -1 \
+            i32 -1 null i32 -1 i32 -1 i32 0 i32 0 i32 0 2>&1)
+        case "$result" in
+            *'Result: Parcel(00000000 0000000'[0-9]*)
+                t "mini: wifi picker launch (fast binder): $result"
+                return 0 ;;
+        esac
+        t "mini: fast binder wifi picker call fell back ($result)"
+    fi
+    if result=$(busybox timeout -s KILL 15 sh "$VD/boot/ashell.sh" exec am start -f 0x14000000 -n \
+        com.veradroid.wifi/.WifiActivity 2>&1) && [ "${result#*Starting:}" != "$result" ]; then
+        t "mini: wifi picker launch: $result"
+    else
+        t "mini: wifi picker launch failed: $result"
+    fi
 }
 
 opt_run() {
@@ -368,14 +611,39 @@ offlineupd_worker() { # apply|force
 }
 
 mini_panel_open() {
-    local result
-    if result=$(vd_timeout 15 sh "$VD/boot/ashell.sh" am start -f 0x14000000 -n \
+    local result in_pref
+    if [ -f "$W/mini.trial.wait" ]; then
+        rm -f "$W/mini.trial.wait"
+        : > "$W/mini.trial.go"
+        t 'mini: user finished WeRead baseline'
+        return 0
+    fi
+    t 'mini: control panel requested'
+    input_launch_uncap
+    # Fast path: native C++ /system/bin/service Binder call (START_ACTIVITY_TRANSACTION=3, ~30ms, no JVM).
+    in_pref=$(vd_in 2>/dev/null || true)
+    if [ -n "$in_pref" ]; then
+        result=$(vd_timeout 5 $in_pref /system/bin/service call activity 3 \
+            null i32 -1 \
+            i32 -1 i32 0 i32 -1 i32 335544320 i32 -1 \
+            s16 com.veradroid.mini s16 com.veradroid.mini.MiniPanelActivity \
+            i32 0 i32 0 i32 0 i32 0 i32 -2 i32 -1 \
+            i32 -1 null i32 -1 i32 -1 i32 0 i32 0 i32 0 2>&1)
+        case "$result" in
+            *'Result: Parcel(00000000 0000000'[0-9]*)
+                t "mini: control panel launch (fast binder): $result"
+                ( status_write ) </dev/null >/dev/null 2>&1 &
+                return 0 ;;
+        esac
+        t "mini: fast binder panel call fell back ($result)"
+    fi
+    if result=$(busybox timeout -s KILL 15 sh "$VD/boot/ashell.sh" exec am start -f 0x14000000 -n \
         com.veradroid.mini/.MiniPanelActivity 2>&1) && [ "${result#*Starting:}" != "$result" ]; then
         t "mini: control panel launch: $result"
     else
         t "mini: control panel launch failed: $result"
     fi
-    status_write
+    ( status_write ) </dev/null >/dev/null 2>&1 &
 }
 
 cmd_listen() {
@@ -409,6 +677,10 @@ cmd_listen() {
                 [ -f "$W/booted" ] && ! pid_alive "$mini_panel_pid"; then
                 mini_panel_open </dev/null 3>&- &
                 mini_panel_pid=$!
+            fi ;;
+        wifipicker|wereadcover)
+            if [ -f "$W/booted" ]; then
+                mini_wifi_open </dev/null 3>&- &
             fi ;;
         exit)    do_exit ;;
         stop)    do_stop ;;
@@ -498,6 +770,14 @@ cmd_listen() {
                 settings_conf_set SLEEP_TIMEOUT "$a" || true
                 SLEEP_TIMEOUT=$a; status_write
             fi ;;
+        savertrans)
+            case "$a" in 0|1)
+                settings_conf_set KFB_SAVER_TRANS "$a" || true
+                KFB_SAVER_TRANS=$a
+                settings_load 2>/dev/null || true
+                settings_publish
+                status_write ;;
+            esac ;;
         fwd)     numeric "$a" && fwd_on "$a" ;;
         fwdoff)  fwd_off ;;
         appdirs)
@@ -667,7 +947,19 @@ cmd_listen() {
         poke)    touch "$W/lastinput" 2>/dev/null || true; kfb_touch_lasttouch ;;
         wifi)
             case "$a" in
-                0|1) ( ( kobo_wifi_set "$a"; [ "$a" = 1 ] && { hostnet_write 2>/dev/null || true; dns_apply 2>/dev/null || true; }; status_write ) </dev/null >>"$LOG" 2>&1 & ) ;;
+                0|1) ( (
+                    if kobo_wifi_set "$a"; then
+                        [ "$a" = 1 ] && { hostnet_write 2>/dev/null || true; dns_apply 2>/dev/null || true; }
+                        t "wifi: set $a ok (ssid=$(kobo_wifi_current) ip=$(kobo_wifi_ip))"
+                    else
+                        t "wifi: set $a failed (state=$(kobo_wifi_state))"
+                        if [ "$a" = 1 ] && type kobo_is_clara_mini >/dev/null 2>&1 && kobo_is_clara_mini; then
+                            mini_wifi_open || true
+                        fi
+                    fi
+                    status_write
+                    wifi_ui_status_write 2>/dev/null || true
+                ) </dev/null 3>&- >>"$LOG" 2>&1 & ) ;;
                 *)   status_write ;;
             esac ;;
         wifilist) ( ( wifi_list ) </dev/null >>"$LOG" 2>&1 & ) ;;

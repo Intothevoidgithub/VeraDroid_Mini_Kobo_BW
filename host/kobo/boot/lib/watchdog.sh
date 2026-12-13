@@ -202,7 +202,7 @@ diag_export() {
 # 返回 Kobo：始终完整退出并释放全部挂载，确保 Nickel 与 USB 存储正常工作。
 do_exit() {
     t "return to kobo requested"
-    log_release; sh $VD/boot/stop.sh >/dev/null 2>&1
+    log_release; sh "$VD/boot/stop.sh" --return >> "$LOG" 2>&1
     exit 0
 }
 do_stop() { t "stop requested"; log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; exit 0; }

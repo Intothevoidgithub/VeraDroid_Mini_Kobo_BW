@@ -56,7 +56,7 @@ heap_fix() {
         # Adapt the Mini low-RAM ART defaults without changing the full runtime.
         _prop dalvik.vm.usejit true
         _prop dalvik.vm.usejitprofiles true
-        _prop dalvik.vm.jitthreshold 3000
+        _prop dalvik.vm.jitthreshold 1000
         _prop dalvik.vm.backgroundgctype CMS
         _prop dalvik.vm.extra-opts -XX:DisableHSpaceCompactForOOM
         _prop ro.product.model "Kobo Clara BW Mini"
@@ -127,6 +127,27 @@ cpu_gov_set() {
     done
 }
 
+_cpu_interactive_apply() { # $1 = interactive sysfs dir
+    _cia_ig=$1
+    [ -d "$_cia_ig" ] || return 0
+    if type kobo_is_clara_bw >/dev/null 2>&1 && kobo_is_clara_bw; then
+        # MT8113T (600-1000 MHz single-core): burst straight to 1.0 GHz on any tap/render, drop quickly when reading.
+        [ -w "$_cia_ig/hispeed_freq" ] && echo 1000000 > "$_cia_ig/hispeed_freq" 2>/dev/null || true
+        [ -w "$_cia_ig/go_hispeed_load" ] && echo 50 > "$_cia_ig/go_hispeed_load" 2>/dev/null || true
+        [ -w "$_cia_ig/target_loads" ] && echo 50 > "$_cia_ig/target_loads" 2>/dev/null || true
+        [ -w "$_cia_ig/io_is_busy" ] && echo 1 > "$_cia_ig/io_is_busy" 2>/dev/null || true
+        [ -w "$_cia_ig/timer_rate" ] && echo 10000 > "$_cia_ig/timer_rate" 2>/dev/null || true
+        [ -w "$_cia_ig/min_sample_time" ] && echo 40000 > "$_cia_ig/min_sample_time" 2>/dev/null || true
+        [ -w "$_cia_ig/above_hispeed_delay" ] && echo 0 > "$_cia_ig/above_hispeed_delay" 2>/dev/null || true
+    else
+        [ -w "$_cia_ig/go_hispeed_load" ] && echo 75 > "$_cia_ig/go_hispeed_load" 2>/dev/null || true
+        [ -w "$_cia_ig/target_loads" ] && echo "65 396000:75 792000:80" > "$_cia_ig/target_loads" 2>/dev/null || true
+        [ -w "$_cia_ig/io_is_busy" ] && echo 1 > "$_cia_ig/io_is_busy" 2>/dev/null || true
+        [ -w "$_cia_ig/min_sample_time" ] && echo 20000 > "$_cia_ig/min_sample_time" 2>/dev/null || true
+        [ -w "$_cia_ig/above_hispeed_delay" ] && echo 20000 > "$_cia_ig/above_hispeed_delay" 2>/dev/null || true
+    fi
+}
+
 cpu_gov_restore() {
     [ -f "$W/cpu_gov.state" ] || return 0
     prev=$(cat "$W/cpu_gov.state")
@@ -134,14 +155,11 @@ cpu_gov_restore() {
         [ -f "$g" ] && echo "$prev" > "$g" 2>/dev/null || true
     done
     rm -f "$W/cpu_gov.state"
-    # Switching back to interactive resets kernel tunables to defaults; re-apply our balanced profile.
-    if [ "$prev" = interactive ] && [ -d /sys/devices/system/cpu/cpufreq/interactive ]; then
-        ig=/sys/devices/system/cpu/cpufreq/interactive
-        [ -w "$ig/go_hispeed_load" ] && echo 75 > "$ig/go_hispeed_load" 2>/dev/null || true
-        [ -w "$ig/target_loads" ] && echo "65 396000:75 792000:80" > "$ig/target_loads" 2>/dev/null || true
-        [ -w "$ig/io_is_busy" ] && echo 1 > "$ig/io_is_busy" 2>/dev/null || true
-        [ -w "$ig/min_sample_time" ] && echo 20000 > "$ig/min_sample_time" 2>/dev/null || true
-        [ -w "$ig/above_hispeed_delay" ] && echo 20000 > "$ig/above_hispeed_delay" 2>/dev/null || true
+    # Switching back to interactive resets kernel tunables to defaults; re-apply our profile.
+    if [ "$prev" = interactive ]; then
+        for _cgr_ig in /sys/devices/system/cpu/cpufreq/interactive /sys/devices/system/cpu/cpufreq/policy0/interactive; do
+            [ -d "$_cgr_ig" ] && { _cpu_interactive_apply "$_cgr_ig"; break; }
+        done
     fi
 }
 
@@ -201,22 +219,43 @@ tune_apply() {
                t "display: ro.sf.lcd_density=${LCD_DENSITY:-300}"
            fi ;;
     esac
-    # Tune interactive governor for balanced responsiveness & battery life on single-core i.MX6:
-    # Burst to 996 MHz under heavy load (85%), step smoothly through 396/792 MHz, and drop back to
-    # 198 MHz quickly (20 ms) when reading static pages instead of pinning at 996 MHz on I/O waits.
-    ig=/sys/devices/system/cpu/cpufreq/interactive
-    if [ -d "$ig" ]; then
+    # Tune cpufreq governor for responsive e-ink taps while dropping back quickly on static reading.
+    # Supports both i.MX6 (/cpufreq/interactive) and MT8113T Linux 4.9 (/cpufreq/policy0/* or ondemand).
+    _cg_cur=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || true)
+    _cg_min=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 2>/dev/null || true)
+    _cg_max=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null || true)
+    ig=
+    for _ig_try in /sys/devices/system/cpu/cpufreq/interactive /sys/devices/system/cpu/cpufreq/policy0/interactive; do
+        [ -d "$_ig_try" ] && { ig=$_ig_try; break; }
+    done
+    if [ -n "$ig" ]; then
         [ -f "$W/cpufreq.interactive.state" ] || {
-            for k in go_hispeed_load target_loads io_is_busy min_sample_time above_hispeed_delay; do
+            echo "__dir__ $ig"
+            for k in hispeed_freq go_hispeed_load target_loads io_is_busy timer_rate min_sample_time above_hispeed_delay; do
                 [ -r "$ig/$k" ] && echo "$k $(cat "$ig/$k")"
-            done > "$W/cpufreq.interactive.state"
-        }
-        [ -w "$ig/go_hispeed_load" ] && echo 75 > "$ig/go_hispeed_load" 2>/dev/null || true
-        [ -w "$ig/target_loads" ] && echo "65 396000:75 792000:80" > "$ig/target_loads" 2>/dev/null || true
-        [ -w "$ig/io_is_busy" ] && echo 1 > "$ig/io_is_busy" 2>/dev/null || true
-        [ -w "$ig/min_sample_time" ] && echo 20000 > "$ig/min_sample_time" 2>/dev/null || true
-        [ -w "$ig/above_hispeed_delay" ] && echo 20000 > "$ig/above_hispeed_delay" 2>/dev/null || true
-        t "cpufreq: interactive tuned (go_hispeed=75 target=65/75/80 io_is_busy=1 min_sample=20ms)"
+            done
+        } > "$W/cpufreq.interactive.state"
+        _cpu_interactive_apply "$ig"
+        t "cpufreq: interactive tuned ($ig, gov=${_cg_cur:-?} ${_cg_min:-?}-${_cg_max:-?}kHz)"
+    else
+        og=
+        for _og_try in /sys/devices/system/cpu/cpufreq/ondemand /sys/devices/system/cpu/cpufreq/policy0/ondemand; do
+            [ -d "$_og_try" ] && { og=$_og_try; break; }
+        done
+        if [ -n "$og" ]; then
+            [ -f "$W/cpufreq.ondemand.state" ] || {
+                echo "__dir__ $og"
+                for k in up_threshold io_is_busy sampling_rate sampling_down_factor; do
+                    [ -r "$og/$k" ] && echo "$k $(cat "$og/$k")"
+                done
+            } > "$W/cpufreq.ondemand.state"
+            [ -w "$og/up_threshold" ] && echo 60 > "$og/up_threshold" 2>/dev/null || true
+            [ -w "$og/io_is_busy" ] && echo 1 > "$og/io_is_busy" 2>/dev/null || true
+            [ -w "$og/sampling_down_factor" ] && echo 2 > "$og/sampling_down_factor" 2>/dev/null || true
+            t "cpufreq: ondemand tuned ($og, gov=${_cg_cur:-?} ${_cg_min:-?}-${_cg_max:-?}kHz)"
+        elif [ -n "$_cg_cur" ]; then
+            t "cpufreq: gov=${_cg_cur} ${_cg_min:-?}-${_cg_max:-?}kHz (untuned)"
+        fi
     fi
     # Switch flash eMMC scheduler from cfq to deadline (matches Koboweread io-tune; avoids rotational time-slices)
     sf=/sys/block/mmcblk0/queue/scheduler
@@ -254,11 +293,20 @@ tune_restore() {
         rm -f "$W/vm.$k.state"
     done
     ig=/sys/devices/system/cpu/cpufreq/interactive
-    if [ -f "$W/cpufreq.interactive.state" ] && [ -d "$ig" ]; then
+    if [ -f "$W/cpufreq.interactive.state" ]; then
         while read -r k v; do
-            [ -w "$ig/$k" ] && echo "$v" > "$ig/$k" 2>/dev/null || true
+            if [ "$k" = "__dir__" ]; then ig=$v; continue; fi
+            [ -d "$ig" ] && [ -w "$ig/$k" ] && echo "$v" > "$ig/$k" 2>/dev/null || true
         done < "$W/cpufreq.interactive.state"
         rm -f "$W/cpufreq.interactive.state"
+    fi
+    og=/sys/devices/system/cpu/cpufreq/ondemand
+    if [ -f "$W/cpufreq.ondemand.state" ]; then
+        while read -r k v; do
+            if [ "$k" = "__dir__" ]; then og=$v; continue; fi
+            [ -d "$og" ] && [ -w "$og/$k" ] && echo "$v" > "$og/$k" 2>/dev/null || true
+        done < "$W/cpufreq.ondemand.state"
+        rm -f "$W/cpufreq.ondemand.state"
     fi
     if [ -f "$W/iosched.state" ] && [ -w /sys/block/mmcblk0/queue/scheduler ]; then
         cat "$W/iosched.state" > /sys/block/mmcblk0/queue/scheduler 2>/dev/null || true
@@ -277,14 +325,14 @@ proc_limit_apply() {
 # 微信读书必须严格核对 /proc/<pid>/cmdline 的 argv[0]：:seg（阅读核心）和主进程同名不同后缀，
 # 误匹配会让后台 :seg 也拿到 -500，破坏 WeRead 的 ANR/回收策略；后台主进程则交给 Android AMS 与 bgnice.sh。
 weread_fg_protect() {
-    for _wfp_id in $(pidof com.veradroid.home 2>/dev/null); do
+    for _wfp_id in $(pidof com.veradroid.home 2>/dev/null) $(pidof com.veradroid.mini 2>/dev/null); do
         case "$_wfp_id" in ''|*[!0-9]*) continue ;; esac
         [ -r "/proc/$_wfp_id/cmdline" ] && [ -w "/proc/$_wfp_id/oom_score_adj" ] || continue
         _wfp_cm=
         # /proc/<pid>/cmdline is NUL-terminated with no trailing newline: BusyBox read returns 1
         # at EOF even though it filled the variable. Same pattern as bgnice.sh.
         { read -r _wfp_cm < "/proc/$_wfp_id/cmdline"; } 2>/dev/null || true
-        [ -n "$_wfp_cm" ] && [ "${_wfp_cm%% *}" = com.veradroid.home ] || continue
+        case "${_wfp_cm%% *}" in com.veradroid.home|com.veradroid.mini) ;; *) continue ;; esac
         _wfp_cur=
         { read -r _wfp_cur < "/proc/$_wfp_id/oom_score_adj"; } 2>/dev/null || continue
         case "$_wfp_cur" in ''|*[!0-9-]*) continue ;; esac
@@ -319,8 +367,10 @@ dedup_tick() {
     [ -f "$W/dedup.off" ] && return 0
     [ "${CACHE_DEDUP:-1}" = 1 ] && [ -x "$VD/bin/vdloopdio" ] && [ -f "$SYSTEM_IMG" ] || return 0
     if type kobo_is_clara_mini >/dev/null 2>&1 && kobo_is_clara_mini; then
-        # Mini keeps hot reads cached until the machine is actually under pressure.
-        awk '$1 == "MemAvailable:" { found = 1; exit $2 >= 81920 } END { if (!found) exit 1 }' \
+        # Retain the boot/APK page cache until the reader is visible, except under heavy pressure.
+        local mini_cache_floor=32768
+        [ ! -f "$W/mini.launch.ready" ] || mini_cache_floor=81920
+        awk -v floor="$mini_cache_floor" '$1 == "MemAvailable:" { found = 1; exit $2 >= floor } END { if (!found) exit 1 }' \
             "${DEDUP_MEMINFO:-/proc/meminfo}" 2>/dev/null || return 0
     fi
     read -r _dt_now _ < "${DEDUP_UPTIME:-/proc/uptime}" 2>/dev/null || _dt_now=0

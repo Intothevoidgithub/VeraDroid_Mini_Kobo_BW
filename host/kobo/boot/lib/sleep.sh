@@ -36,6 +36,9 @@ saver_resolve_img() {
 }
 
 screensaver_show() {
+    rm -f "$W/saver.kept_page" 2>/dev/null || true
+    _trans_on=0
+    type saver_trans_on >/dev/null 2>&1 && saver_trans_on && _trans_on=1
     list=$W/saver.list
     : > "$list"
     smode=; sone=
@@ -50,6 +53,16 @@ screensaver_show() {
             done
             [ -s "$list" ] && break
         done
+    elif [ "$_trans_on" = 1 ]; then
+        # 透明屏保模式：优先只选用户屏保目录里带透明通道的 PNG，不与 .kobo/screensaver 的不透明 JPG 混轮换。
+        for d in "$VD/screensaver" "$SYS/data/media/0/Screensaver"; do
+            [ -d "$d" ] || continue
+            for f in "$d"/*.[pP][nN][gG]; do
+                [ -f "$f" ] && [ ! -L "$f" ] || continue
+                case "$f" in */default.png|*/default.PNG) continue ;; esac
+                saver_png_alpha "$(saver_resolve_img "$f")" && echo "$f" >> "$list"
+            done
+        done
     else
         for d in "$VD/screensaver" "$SYS/data/media/0/Screensaver" /mnt/onboard/.kobo/screensaver; do
             [ -d "$d" ] || continue
@@ -63,6 +76,15 @@ screensaver_show() {
     n=$(wc -l < "$list" 2>/dev/null | tr -d ' ')
     fb_img="$VD/bin/fbink-img"
     [ -x "$fb_img" ] || fb_img="$FBINK"
+    fb_ref="${FBINK:-}"
+    [ -x "$fb_ref" ] || fb_ref="$VD/bin/fbink"
+    _need_mtk_refresh=0
+    if [ "$fb_img" != "$fb_ref" ] && [ -x "$fb_ref" ] && type kobo_is_clara_bw >/dev/null 2>&1 && kobo_is_clara_bw; then
+        # Clara BW (Mark 12 / MTK hwtcon): fbink-img (v1.25.0) supports PNG/alpha decoding into /dev/fb0
+        # but lacks HWTCON_SEND_UPDATE, while bin/fbink has MTK hwtcon refresh without image decoding.
+        # Draw into /dev/fb0 with fbink-img -b (norefresh), then refresh + wait via modern bin/fbink.
+        _need_mtk_refresh=1
+    fi
     if [ "${n:-0}" -gt 0 ] && [ -x "$fb_img" ]; then
         i=$(cat "$W/saver.index" 2>/dev/null || echo 0)
         case "$i" in ''|*[!0-9]*) i=0 ;; esac
@@ -71,26 +93,60 @@ screensaver_show() {
         img=$(sed -n "${i}p" "$list")
         draw_img=$(saver_resolve_img "$img")
         if [ -f "$draw_img" ]; then
-            # 透明息屏只对用户自己的图生效：带 alpha 的 PNG 不清屏、不整屏闪，直接叠在当前阅读画面上。
+            # 透明屏保 / 墨水屏保留书页：带 alpha 的 PNG 直接叠在当前阅读画面上；
+            # 若没有透明 PNG 且开启了透明屏保，直接保留当前书页（不闪屏、不清白），让墨水屏 0 功耗显示当前页。
             trans=0
-            case "$img" in
-                "$VD/screensaver/"*|"$SYS/data/media/0/Screensaver/"*)
-                    type saver_trans_on >/dev/null 2>&1 && saver_trans_on && saver_png_alpha "$draw_img" && trans=1 ;;
-            esac
+            if [ "$_trans_on" = 1 ]; then
+                case "$img" in
+                    "$VD/screensaver/"*|"$SYS/data/media/0/Screensaver/"*)
+                        saver_png_alpha "$draw_img" && trans=1 ;;
+                esac
+            fi
             if [ "$trans" = 1 ]; then
-                if "$fb_img" -q -i "$draw_img" -g w=-2,h=-2,halign=CENTER,valign=CENTER,dither >/dev/null 2>&1; then
+                if [ "$_need_mtk_refresh" = 1 ]; then
+                    if "$fb_img" -q -b -i "$draw_img" -g w=-2,h=-2,halign=CENTER,valign=CENTER,dither >"$W/saver.err" 2>&1 \
+                        && "$fb_ref" -q -w -s -W GC16 >>"$W/saver.err" 2>&1; then
+                        rm -f "$W/saver.err"
+                        t "screensaver: $img (transparent, over the page, mtk refresh)"
+                        return 0
+                    fi
+                elif "$fb_img" -q -i "$draw_img" -g w=-2,h=-2,halign=CENTER,valign=CENTER,dither >"$W/saver.err" 2>&1; then
+                    rm -f "$W/saver.err"
                     t "screensaver: $img (transparent, over the page)"
                     return 0
                 fi
-                t "screensaver: transparent fbink failed for $draw_img, keeping the page"
+                _serr=$(tr '\n' ' ' < "$W/saver.err" 2>/dev/null | cut -c1-200)
+                rm -f "$W/saver.err"
+                touch "$W/saver.kept_page" 2>/dev/null || true
+                t "screensaver: transparent fbink failed for $draw_img (${_serr:-rc!=0}), keeping the page"
                 return 0
             fi
-            if "$fb_img" -q -c -f -i "$draw_img" -g w=-2,h=-2,halign=CENTER,valign=CENTER,dither >/dev/null 2>&1; then
+            if [ "$_trans_on" = 1 ]; then
+                touch "$W/saver.kept_page" 2>/dev/null || true
+                t "screensaver: e-ink keep current page (no transparent PNG)"
+                return 0
+            fi
+            if [ "$_need_mtk_refresh" = 1 ]; then
+                if "$fb_img" -q -b -c -i "$draw_img" -g w=-2,h=-2,halign=CENTER,valign=CENTER,dither >"$W/saver.err" 2>&1 \
+                    && "$fb_ref" -q -w -f -s -W GC16 >>"$W/saver.err" 2>&1; then
+                    rm -f "$W/saver.err"
+                    t "screensaver: $img (mtk refresh)"
+                    return 0
+                fi
+            elif "$fb_img" -q -c -f -i "$draw_img" -g w=-2,h=-2,halign=CENTER,valign=CENTER,dither >"$W/saver.err" 2>&1; then
+                rm -f "$W/saver.err"
                 t "screensaver: $img"
                 return 0
             fi
-            t "screensaver: fbink failed for $draw_img"
+            _serr=$(tr '\n' ' ' < "$W/saver.err" 2>/dev/null | cut -c1-200)
+            rm -f "$W/saver.err"
+            t "screensaver: fbink failed for $draw_img (${_serr:-rc!=0})"
         fi
+    fi
+    if [ "$_trans_on" = 1 ]; then
+        touch "$W/saver.kept_page" 2>/dev/null || true
+        t "screensaver: e-ink keep current page"
+        return 0
     fi
     splash "已休眠 · 按电源键唤醒" 40 || true
 }
@@ -193,6 +249,9 @@ sleep_wait_1s() {
     if [ "${SLEEP_FIFO_READY:-0}" = 1 ]; then
         if read -t 1 -r _ev <&4 2>/dev/null; then
             case "$_ev" in
+                cover-open)
+                    ! kobo_is_clara_mini || mini_standby_log 'cover opened during suspend transition'
+                    return 2 ;;
                 wake|power|toggle) return 2 ;;
             esac
         fi
@@ -232,7 +291,11 @@ kobo_deep_suspend() {
     #   0 = resumed by real user wakeup (Power key / Hall sleepcover)
     #   2 = cancelled by user power/wake press during pre-suspend wait
     #   1 = skipped or failed (caller stays in screensaver fallback)
-    kobo_is_clara_bw && return 1
+    if kobo_is_clara_bw; then
+        kobo_is_clara_mini || return 1
+        mini_deep_suspend
+        return $?
+    fi
     [ -w /sys/power/state ] && grep -qw mem /sys/power/state 2>/dev/null || return 1
     sleep_ext_power && return 1
     [ -f "$W/saver_nofreeze" ] && return 1
@@ -393,7 +456,7 @@ audio_active() {
 }
 
 sleep_transfer_busy() {
-    [ -f "$W/fwd.id" ] || alive "$W/installing" || [ -f "$W/compile.lock" ] || alive "$W/compile.guard" \
+    [ -f "$W/fwd.id" ] || alive "$W/installing" || alive "$W/compile.pid" || alive "$W/compile.guard" \
         || audio_active \
         || { type usb_mtp_active >/dev/null 2>&1 && usb_mtp_active; }
 }
@@ -405,11 +468,187 @@ sleep_freeze_busy() {
     sleep_transfer_busy || alive "$W/weread.prof.pid" || [ -d "$W/weread.prof.lock" ]
 }
 
+mini_standby_log() {
+    printf '[%s] %s battery=%s%%\n' "$(date '+%F %T')" "$1" "$(kobo_battery)" >> "$VD/logs/standby.log"
+    log_cap "$VD/logs/standby.log" 16384
+}
+
+mini_suspend_note() {
+    [ "$(cat "$W/mini.suspend.note" 2>/dev/null)" != "$1" ] || return 0
+    printf '%s\n' "$1" > "$W/mini.suspend.note"
+    mini_standby_log "$1"
+}
+
+mini_unplugged() {
+    # MTK can hang in mem on USB, including after a full charge.
+    local battery_status
+    read -r battery_status 2>/dev/null < "$KOBO_PS_DIR/bd71827_bat/status" || return 1
+    [ "$battery_status" = Discharging ] && ! sleep_ext_power
+}
+
+mini_android_is_frozen() {
+    local init pid line seen=0
+    read -r init 2>/dev/null < "$W/pid" || return 1
+    [ -f "$W/saver_frozen" ] || return 1
+    if ! fz_signal; then
+        [ "$(freezer_state)" = FROZEN ]
+        return
+    fi
+    for pid in $(ns_pids); do
+        [ "$pid" != "$init" ] || seen=1
+        if read -r line 2>/dev/null < "/proc/$pid/stat"; then
+            case "${line##*) }" in T*|t*|Z*|X*) ;; *) return 1 ;; esac
+        elif [ "$pid" = "$init" ]; then
+            return 1
+        fi
+    done
+    [ "$seen" = 1 ]
+}
+
+mini_deep_suspend() {
+    # Clara BW MTK sequence follows KOReader: mark subsystems, disable RTC wakealarms, wait, then mem.
+    # Retries transient -EBUSY (e.g. EPDC/Wi-Fi settling) and re-suspends silently on spurious RTC/PMIC wakeups.
+    local state=/sys/power/state extended=/sys/power/state-extended
+    local before after irq_before input_before hall rc i wifi mem_ok spurious_burst spurious_t0 now_s
+    [ ! -e "$VD/DISABLE_MINI_SUSPEND" ] || return 1
+    if ! mini_unplugged; then
+        mini_suspend_note 'mem deferred: USB power or battery state unknown'
+        return 1
+    fi
+    if ! mini_android_is_frozen || sleep_freeze_busy; then
+        mini_suspend_note 'mem deferred: Android is active or busy'
+        return 1
+    fi
+    if ! { [ -w "$state" ] && [ -w "$extended" ] && grep -qw mem "$state"; }; then
+        mini_suspend_note 'mem unavailable: missing kernel power state'
+        return 1
+    fi
+    wifi=$(kobo_wifi_enabled)
+    if [ "$wifi" = 1 ]; then
+        if [ ! -w /dev/wmtWifi ]; then
+            mini_suspend_note 'mem deferred: MTK Wi-Fi power switch unavailable'
+            return 1
+        fi
+        touch "$W/sleep.wifi"
+        if ! kobo_wifi_set 0; then
+            mini_suspend_note 'mem deferred: Wi-Fi did not power down'
+            return 1
+        fi
+    fi
+
+    hall=$(sleep_setting_get HALL_COVER 1)
+    case "$hall" in 0) ;; *) hall=1 ;; esac
+    kobo_hall_wakeup_set "$hall"
+    kobo_rtc_wakeup_set disabled
+
+    rc=1
+    spurious_burst=0
+    spurious_t0=0
+    while :; do
+        if ! mini_unplugged; then
+            mini_suspend_note 'mem ended on USB power'
+            rc=1
+            break
+        fi
+        if ! printf '1\n' > "$extended"; then
+            printf '0\n' > "$extended" 2>/dev/null || true
+            mini_suspend_note 'mem refused: state-extended'
+            rc=1
+            break
+        fi
+        # Give MTK subsystems 2s to settle on first pass, 1s on spurious re-suspend.
+        i=0
+        _wait_n=2
+        [ "$spurious_burst" -gt 0 ] && _wait_n=1
+        while [ "$i" -lt "$_wait_n" ]; do
+            sleep_wait_1s
+            if [ $? -eq 2 ]; then
+                printf '0\n' > "$extended" 2>/dev/null || true
+                kobo_rtc_wakeup_set enabled
+                return 2
+            fi
+            i=$((i + 1))
+        done
+
+        sync
+        kobo_rtc_wakeup_set disabled
+        kobo_hall_wakeup_set "$hall"
+        irq_before=$(kobo_wake_irq_sum "$hall")
+        input_before=$(stat -c %Y "$W/lastinput" 2>/dev/null || echo 0)
+        mem_ok=0
+        i=0
+        while [ "$i" -lt 5 ]; do
+            mini_unplugged || break
+            i=$((i + 1))
+            if [ "$(kobo_wake_irq_sum "$hall")" != "$irq_before" ] ||
+                [ "$(stat -c %Y "$W/lastinput" 2>/dev/null || echo 0)" != "$input_before" ]; then
+                printf '0\n' > "$extended" 2>/dev/null || true
+                kobo_rtc_wakeup_set enabled
+                return 0
+            fi
+            [ "$i" -eq 1 ] && [ "$spurious_burst" -eq 0 ] && mini_standby_log 'mem requested'
+            read -r before _ < /proc/uptime
+            if printf 'mem\n' > "$state" 2>"$W/suspend.err"; then
+                read -r after _ < /proc/uptime
+                mem_ok=1
+                mini_standby_log "mem returned after $(( ${after%%.*} - ${before%%.*} ))s"
+                break
+            fi
+            sleep_wait_1s
+            if [ $? -eq 2 ]; then
+                printf '0\n' > "$extended" 2>/dev/null || true
+                kobo_rtc_wakeup_set enabled
+                return 2
+            fi
+        done
+
+        printf '0\n' > "$extended" 2>/dev/null || true
+        if [ "$mem_ok" != 1 ]; then
+            mini_suspend_note "mem refused after $i tries: $(tr '\n' ' ' < "$W/suspend.err")"
+            rc=1
+            break
+        fi
+
+        usleep 200000
+        if sleep_ext_power; then
+            mini_suspend_note 'mem ended on USB power'
+            rc=1
+            break
+        fi
+        if [ "$(kobo_wake_irq_sum "$hall")" != "$irq_before" ] ||
+            [ "$(stat -c %Y "$W/lastinput" 2>/dev/null || echo 0)" != "$input_before" ] ||
+            ! sleep_wait_1s; then
+            rc=0
+            break
+        fi
+
+        # Spurious RTC/PMIC wakeup without Power key or Hall cover event: re-suspend silently.
+        now_s=$(date +%s)
+        if [ "$spurious_t0" -eq 0 ] || [ $((now_s - spurious_t0)) -gt 30 ]; then
+            spurious_t0=$now_s
+            spurious_burst=1
+        else
+            spurious_burst=$((spurious_burst + 1))
+        fi
+        mini_standby_log "spurious mem wakeup (burst=$spurious_burst), re-suspending"
+        if [ "$spurious_burst" -ge 5 ]; then
+            mini_suspend_note 'spurious wakeup burst limit reached; keeping screensaver'
+            rc=1
+            break
+        fi
+    done
+
+    kobo_rtc_wakeup_set enabled
+    return "$rc"
+}
+
 kobo_enter_sleep() {
     [ -f "$W/saver_frozen" ] || [ -f "$W/sleeping" ] && return 0
     touch "$W/sleeping"
     kfb_sleep_flag_set
-    type lock_request >/dev/null 2>&1 && lock_request
+    if ! kobo_is_clara_mini && type lock_request >/dev/null 2>&1; then
+        lock_request
+    fi
     usleep 250000
     cur_fl=$(kobo_light_get)
     if [ "${cur_fl:-0}" -eq 0 ] && [ -f "$W/fl.dimmed" ]; then
@@ -441,6 +680,16 @@ kobo_enter_sleep() {
     fi
     date +%s > "$W/saver.t0"
     t "sleep: entered screensaver (saved frontlight=$cur_fl)"
+    if kobo_is_clara_mini; then
+        cut -d. -f1 /proc/uptime > "$W/mini.standby.since"
+        rm -f "$W/mini.suspend.note"
+        if [ -f "$W/saver_frozen" ]; then
+            mini_standby_log 'screensaver entered; Android freeze requested'
+        else
+            mini_standby_log 'screensaver entered; Android still active'
+            touch "$W/saver_nofreeze"
+        fi
+    fi
 
     kobo_deep_suspend
     ds_rc=$?
@@ -464,6 +713,10 @@ kobo_exit_sleep() {
         android_thaw 2>/dev/null || true
     fi
     rm -f "$W/saver_frozen" "$W/sleeping"
+    if [ -f "$W/mini.standby.since" ]; then
+        rm -f "$W/mini.standby.since"
+        mini_standby_log 'screensaver resumed'
+    fi
     if [ -f "$W/sleep.fl" ]; then
         kobo_light_set "$(cat "$W/sleep.fl" 2>/dev/null)"
         rm -f "$W/sleep.fl"
@@ -473,16 +726,26 @@ kobo_exit_sleep() {
     rm -f "$X/ctl/sleep"
     # Reset vinput slot state again after opening the sleep gate so any stale Elan resume event is cleared.
     type vinput_reset >/dev/null 2>&1 && vinput_reset thaw
-    epd_send REDRAW
+    if [ -f "$W/saver.kept_page" ]; then
+        rm -f "$W/saver.kept_page"
+    else
+        epd_send REDRAW
+    fi
     type status_write >/dev/null 2>&1 && status_write 2>/dev/null || true
     if [ -f "$W/sleep.wifi" ]; then
         rm -f "$W/sleep.wifi"
         ( (
-            kobo_wifi_set 1
-            type hostnet_write >/dev/null 2>&1 && hostnet_write
-            type wifi_ps_set >/dev/null 2>&1 && wifi_ps_set on
-            type status_write >/dev/null 2>&1 && status_write 2>/dev/null || true
-            t "sleep: wifi restored after wakeup"
+            if kobo_wifi_set 1; then
+                type hostnet_write >/dev/null 2>&1 && hostnet_write
+                type dns_apply >/dev/null 2>&1 && dns_apply 2>/dev/null || true
+                type wifi_ps_set >/dev/null 2>&1 && wifi_ps_set on
+                type status_write >/dev/null 2>&1 && status_write 2>/dev/null || true
+                t "sleep: wifi restored after wakeup (ssid=$(kobo_wifi_current) ip=$(kobo_wifi_ip))"
+            else
+                type hostnet_write >/dev/null 2>&1 && hostnet_write
+                type status_write >/dev/null 2>&1 && status_write 2>/dev/null || true
+                t "sleep: wifi restore failed after wakeup (state=$(kobo_wifi_state))"
+            fi
         ) </dev/null >>"$LOG" 2>&1 & )
     fi
     if [ -f "$W/sleep.bt" ]; then
@@ -535,8 +798,12 @@ sleep_watch() {
                         t "sleep: requested by $ev"
                         kobo_enter_sleep
                     fi ;;
-                sleep) SUSPEND_BACKOFF_UNTIL=0; t 'sleep: received sleep request'; kobo_enter_sleep ;;
-                wake)  SUSPEND_BACKOFF_UNTIL=0; kobo_exit_sleep ;;
+                sleep|cover-close)
+                    [ "$ev" != cover-close ] || ! kobo_is_clara_mini || mini_standby_log 'cover closed'
+                    SUSPEND_BACKOFF_UNTIL=0; t "sleep: received $ev"; kobo_enter_sleep ;;
+                wake|cover-open)
+                    [ "$ev" != cover-open ] || ! kobo_is_clara_mini || mini_standby_log 'cover opened'
+                    SUSPEND_BACKOFF_UNTIL=0; kobo_exit_sleep ;;
                 panel-exit)
                     [ "$pf" -ef "$X/power.fifo" ] || continue
                     t "return to Kobo requested by control panel"

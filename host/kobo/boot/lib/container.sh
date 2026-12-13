@@ -764,7 +764,6 @@ sysfont_mount() {
 hosts_prepare() {     # 屏蔽容器内腾讯 RDelivery/RConfig 远程配置与热更域名（容器级 /system/etc/hosts，不动 weread.qq.com / i.weread.qq.com）
     _hs=$R/system/etc/hosts
     rm -f "$W/hosts" 2>/dev/null
-    if type kobo_is_clara_bw >/dev/null 2>&1 && kobo_is_clara_bw; then return 0; fi
     [ -f "$_hs" ] && [ ! -L "$_hs" ] || return 0
     _ht="$W/hosts.tmp.$$"
     cp "$_hs" "$_ht" 2>/dev/null || { rm -f "$_ht" 2>/dev/null; return 0; }
@@ -1014,6 +1013,25 @@ preloaded_slim_mount() {
     return 0
 }
 
+# Non-destructive Kobo control panel overlay ("返回 Kobo >" + "寻 Wi-Fi 设置 >").
+ministub_kobo_mount() {
+    [ -s "$VD/boot/MiniStub-kobo.apk" ] && [ -f "$R/system/priv-app/MiniStub/MiniStub.apk" ] || return 0
+    mkdir -p "$R/dev/vdlib" && cp "$VD/boot/MiniStub-kobo.apk" "$R/dev/vdlib/MiniStub-kobo.apk" &&
+        chmod 644 "$R/dev/vdlib/MiniStub-kobo.apk" &&
+        mount --bind "$R/dev/vdlib/MiniStub-kobo.apk" "$R/system/priv-app/MiniStub/MiniStub.apk" 2>/dev/null || {
+        rm -f "$R/dev/vdlib/MiniStub-kobo.apk"
+        return 0
+    }
+    _ms_sha=$(sha256sum "$VD/boot/MiniStub-kobo.apk" 2>/dev/null | awk '{print $1}')
+    _ms_prev=$(cat "$SYS/data/.vd-ministub.sha" 2>/dev/null || true)
+    if [ -n "$_ms_sha" ] && [ "$_ms_sha" != "$_ms_prev" ]; then
+        rm -f "$SYS/data/dalvik-cache/arm/system@priv-app@MiniStub@MiniStub.apk@classes.dex" 2>/dev/null || true
+        printf '%s\n' "$_ms_sha" > "$SYS/data/.vd-ministub.sha" 2>/dev/null || true
+    fi
+    t "mini: mounted Kobo control panel overlay (MiniStub-kobo.apk)"
+    return 0
+}
+
 # Drop CAP_BLOCK_SUSPEND and CAP_WAKE_ALARM from healthd so it cannot arm 10-min CLOCK_BOOTTIME_ALARM
 # wakeups or hold EPOLLWAKEUP wakeup sources while frozen. NOCAP_FIX=0 disables.
 nocap_mount() {
@@ -1062,6 +1080,65 @@ wr_purge_files() {
         [ -e "$_wrp_f" ] || [ -L "$_wrp_f" ] || continue
         wr_purge_entry "$_wrp_f"
     done
+}
+
+# Offline e-ink cleanup of Android Settings XML files BEFORE /init starts:
+# strips phone-only settings (residual animations, auto-rotate, haptics, LCD dim,
+# Daydream screensaver, GPS, netstats, verifier, cellular/BT, sounds, dangling
+# Home notification listener) in ~10ms with ZERO JVM spawns.
+_eink_xml_patch() { # <file> <key=val;key=val;...>
+    local f=$1 pairs=$2 o m
+    [ -f "$f" ] && [ ! -L "$f" ] || return 0
+    o=$(stat -c '%u:%g' "$f" 2>/dev/null) || o=1000:1000
+    m=$(stat -c '%a' "$f" 2>/dev/null) || m=600
+    awk -v pairs="$pairs" '
+        BEGIN {
+            n = split(pairs, arr, ";")
+            for (i = 1; i <= n; i++) {
+                eq = index(arr[i], "=")
+                if (eq > 0) map[substr(arr[i], 1, eq - 1)] = substr(arr[i], eq + 1)
+            }
+        }
+        {
+            line = $0
+            if (match(line, /name="[^"]+"/)) {
+                k = substr(line, RSTART + 6, RLENGTH - 7)
+                if (k in map) {
+                    sub(/value="[^"]*"/, "value=\"" map[k] "\"", line)
+                }
+            }
+            print line
+        }
+    ' "$f" > "$f.vdtmp" 2>/dev/null || { rm -f "$f.vdtmp" 2>/dev/null; return 1; }
+    if [ -s "$f.vdtmp" ] && grep -q '</settings>' "$f.vdtmp" 2>/dev/null; then
+        chown "$o" "$f.vdtmp" 2>/dev/null || true
+        chmod "$m" "$f.vdtmp" 2>/dev/null || true
+        mv -f "$f.vdtmp" "$f" 2>/dev/null || { rm -f "$f.vdtmp" 2>/dev/null; return 1; }
+    else
+        rm -f "$f.vdtmp" 2>/dev/null
+        return 1
+    fi
+}
+
+eink_strip_phone_settings_offline() {
+    local dir=$SYS/data/system/users/0 stamp=$SYS/data/.vd-eink-clean-v2 sec_pairs
+    [ -f "$stamp" ] && return 0
+    [ -d "$dir" ] && safe_path_no_symlink "$SYS/data" system/users/0 || return 0
+    sec_pairs='screensaver_enabled=0;screensaver_activate_on_dock=0;screensaver_activate_on_sleep=0;location_providers_allowed=;double_tap_to_wake=0;wake_gesture_enabled=0;lockscreen.disabled=1'
+    if type kobo_is_clara_mini >/dev/null 2>&1 && kobo_is_clara_mini; then
+        sec_pairs="${sec_pairs};enabled_notification_listeners="
+    fi
+    for _sf in "$dir/settings_system.xml" "$dir/settings_system.xml.bak"; do
+        _eink_xml_patch "$_sf" 'window_animation_scale=0;transition_animation_scale=0;accelerometer_rotation=0;haptic_feedback_enabled=0;lockscreen_sounds_enabled=0;dtmf_tone=0;notification_light_pulse=0;dim_screen=0' || true
+    done
+    for _sf in "$dir/settings_global.xml" "$dir/settings_global.xml.bak"; do
+        _eink_xml_patch "$_sf" 'window_animation_scale=0;transition_animation_scale=0;animator_duration_scale=0;package_verifier_enable=0;netstats_enabled=0;bluetooth_on=0;mobile_data=0;volte_vt_enabled=0;assisted_gps_enabled=0;cdma_cell_broadcast_sms=0;wifi_networks_available_notification_on=0;heads_up_notifications_enabled=0;power_sounds_enabled=0;dock_audio_media_enabled=0;auto_time=0;auto_time_zone=0' || true
+    done
+    for _sf in "$dir/settings_secure.xml" "$dir/settings_secure.xml.bak"; do
+        _eink_xml_patch "$_sf" "$sec_pairs" || true
+    done
+    : > "$stamp" 2>/dev/null || true
+    t "eink: stripped phone-oriented settings offline (v2)"
 }
 
 container_start() {
@@ -1185,9 +1262,10 @@ container_start() {
     hosts_prepare
     type skia_opt_sync >/dev/null 2>&1 && skia_opt_sync
     fstrim_defuse
+    eink_strip_phone_settings_offline
     appdata_owner_fix      # VeraHome / VeraIME 的数据目录属主要和 packages.list 一致，否则 installd 不让它有数据目录
     # Purge any cached WeRead self-update metadata (KVAppUpdate/KVAppUpdateFile), downloaded update APKs,
-    # and queued telemetry/crash upload spools (BusReport / Bugly uploads / oversized bugly_db_).
+    # bloated internal debug logs (wr.log*), and queued telemetry/crash upload spools.
     # WeRead owns these dirs, so every path is symlink-checked and only regular files are unlinked.
     wr_app=data/data/com.tencent.weread.eink
     wr_purge_files "$SYS" "$wr_app/databases/kv" 'KVAppUpdate*'
@@ -1200,6 +1278,8 @@ container_start() {
     wr_purge_files "$SYS" "$wr_app/files/BusReport" '*'
     wr_purge_files "$SYS" "$wr_app/files/bugly_upload_file" '*'
     wr_purge_files "$SYS" "$wr_app/files/bugly_upload_zip" '*'
+    wr_purge_files "$SYS" "$wr_app/files/log" 'wr.log*'
+    wr_purge_files "$SYS" "$wr_app/files/log" '*_upload_oss'
     bdb="$SYS/data/data/com.tencent.weread.eink/databases/bugly_db_"
     if [ -f "$bdb" ] && [ ! -L "$bdb" ] &&
         safe_path_no_symlink "$SYS" "data/data/com.tencent.weread.eink/databases" &&
@@ -1462,6 +1542,7 @@ run_in_ns() {
     noaudio_mount
     nocap_mount
     preloaded_slim_mount
+    ministub_kobo_mount
     # Patched libs are bind-mounted from $R/dev/vdlib; drop the duplicate host /tmp staging copies.
     rm -rf "$W/alarmfix" "$W/onepage" "$W/rgb565" "$W/noaudio" 2>/dev/null || true
 

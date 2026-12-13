@@ -179,6 +179,7 @@ framework_stop() {
 
 framework_start() {
     framework_paused || { t "kobo ui not paused"; return 0; }
+    local fw_sync=${1:-}
     ui=$(cat "$FWD/ui" 2>/dev/null)
     pids=$(cat "$FWD/pids" 2>/dev/null)
 
@@ -210,7 +211,7 @@ framework_start() {
         fi
         rm -f /tmp/nickel-hardware-status
         mkfifo /tmp/nickel-hardware-status 2>/dev/null || true
-        sync
+        [ "$fw_sync" = --synced ] || sync
         (
             cd /
             exec 3>&- 4>&- 2>/dev/null || true

@@ -111,13 +111,38 @@ settings_defaults() {
         HALL_COVER=0
         POWER_LONG=kindle
         if kobo_is_clara_mini; then
-            # Use the screensaver for the magnetic cover; Clara BW skips mem suspend.
             HALL_COVER=1
-            # VeraDroid Mini 0.4.50's low-memory display and input policy.
+            SLEEP_TIMEOUT=900
+            # E-ink tuned display, input, CPU, memory and I/O policy for Clara BW Mini (single-core 1GHz, 448MB RAM).
+            # KFB_HZ=30 keeps VSYNC alignment snappy (~33ms vs 67ms at 15Hz); static reading stays 0 Hz.
+            # BOOST_MS=1500 holds 1.0 GHz across cold page turns and book open/close bursts, then drops idle.
+            # KFB_SAVER_TRANS=1 keeps the current book page on the e-ink display during sleep (no phone-style blanking).
             KFB_HZ=30
-            INPUT_RT=0
+            KFB_SAVER_TRANS=1
+            G_TR=wifipicker
+            INPUT_RT=5
+            G_WINDOW=25
+            TOUCH_EDGE_PX=80
+            TOUCH_EDGE_TOP_PX=80
+            TOUCH_EDGE_HOLD_MS=60
+            IDLE_CAP_MS=0
+            IDLE_CAP_KHZ=0
+            BOOST_MS=1500
+            BOOST_KHZ=1000000
+            PROC_LIMIT=4
+            HEAP_START=12m
+            HEAP_MINFREE=4m
+            HEAP_MAXFREE=12m
+            DEX2OAT_XMX=160m
             READAHEAD_KB=128
-            LOOP_READAHEAD_KB=128
+            LOOP_READAHEAD_KB=64
+            VM_SWAPPINESS=60
+            VM_VFS_CACHE_PRESSURE=120
+            VM_MIN_FREE_KB=12288
+            VM_DIRTY_BG_RATIO=10
+            VM_DIRTY_RATIO=20
+            VM_DIRTY_WRITEBACK_CS=500
+            VM_DIRTY_EXPIRE_CS=1500
         fi
     fi
     WEREAD_FONT_LOAD=off
@@ -298,6 +323,11 @@ settings_publish() {
         && printf 'SYSTEM_FONT=%s\nSYSTEM_FONT_LIVE=%s\n' "$SYSTEM_FONT" "$_sf_live" >> "$_sptmp" \
         && kfb_replace_file "$_sptmp" "$X/settings" 0644 \
         || rm -f "$_sptmp" 2>/dev/null
+    if [ "${KFB_SAVER_TRANS:-0}" = 1 ]; then
+        _sttmp=$(mktemp "$W/savertrans.XXXXXX" 2>/dev/null) && printf '1\n' > "$_sttmp" && kfb_replace_file "$_sttmp" "$X/saver-trans" 0644 || rm -f "${_sttmp:-}" 2>/dev/null
+    else
+        rm -f "$X/saver-trans" 2>/dev/null || true
+    fi
     return 0
 }
 

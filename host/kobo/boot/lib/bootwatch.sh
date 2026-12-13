@@ -37,17 +37,34 @@ mini_launch_feedback() {
     # Release the boot-completed latch before waiting for the installer.
     # Keep the display bridge gated so MiniStub's empty-app prompt is never shown mid-install.
     local deadline installer
-    if [ -s "$VD/apps/WeRead.apk" ]; then
-        splash_update 96 "正在安装微信读书，请稍候"
-    else
-        splash_update 96 "正在打开微信读书"
+    if [ ! -f "$W/sleeping" ]; then
+        if [ -s "$VD/apps/WeRead.apk" ]; then
+            splash_update 96 "正在安装微信读书，请稍候"
+        elif [ -f "$VD/COMPILE_WEREAD_ONCE" ] || [ -f "$W/mini.compiling" ]; then
+            splash_update 96 "正在预编译优化微信读书（约 2–5 分钟，请勿关机）"
+        else
+            splash_update 96 "正在打开微信读书"
+        fi
     fi
-    deadline=$(( $(bw_now) + 420 ))
+    if [ -s "$VD/apps/WeRead.apk" ]; then
+        deadline=$(( $(bw_now) + 420 ))
+    elif [ -f "$VD/COMPILE_WEREAD_ONCE" ] || [ -f "$W/mini.compiling" ]; then
+        deadline=$(( $(bw_now) + 720 ))
+    else
+        deadline=$(( $(bw_now) + 55 ))
+    fi
     installer=$(cat "$W/afterboot.pid" 2>/dev/null)
-    while [ "$(bw_now)" -lt "$deadline" ] && kill -0 "$P" 2>/dev/null &&
-        [ -n "$installer" ] && kill -0 "$installer" 2>/dev/null; do
-        splash_tick
-        sleep 5
+    local _mlf_comp=0
+    if [ -f "$VD/COMPILE_WEREAD_ONCE" ] || [ -f "$W/mini.compiling" ]; then _mlf_comp=1; fi
+    while [ ! -f "$W/mini.launch.ready" ] && [ "$(bw_now)" -lt "$deadline" ] &&
+        pid_alive "$P" && pid_alive "$installer"; do
+        if [ -f "$W/mini.compiling" ] && [ "$_mlf_comp" != 1 ]; then
+            _mlf_comp=1
+            deadline=$(( $(bw_now) + 720 ))
+            [ -f "$W/sleeping" ] || splash_update 96 "正在预编译优化微信读书（约 2–5 分钟，请勿关机）"
+        fi
+        [ -f "$W/sleeping" ] || splash_tick
+        sleep 1
     done
 }
 
@@ -146,6 +163,12 @@ boot_watch() {
         [ -n "$forced" ] || boot_tick
         sleep 2
     done
-    [ -n "$forced" ] || splash_end
+    if [ -z "$forced" ]; then
+        if [ -f "$W/sleeping" ]; then
+            rm -f "$W/splash.on"
+        else
+            splash_end
+        fi
+    fi
     t "boot watch: done after ${elapsed}s (last=$last%)"
 }

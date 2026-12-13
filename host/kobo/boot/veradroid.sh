@@ -285,6 +285,7 @@ splash_update 12
 
 display_prepare
 kfb_sleep_flag_set
+rm -f "$W/mini.launch.ready"
 rm -f "$W/epd.restarts" "$W/input.restarts"
 # stop.sh owns teardown from here on (display/container handoff).
 BOOT_HANDED_OFF=1
@@ -326,10 +327,10 @@ kobo_is_clara_mini || open_app
 splash_update 20
 dedup_start
 
-boot_watch &
-echo $! > "$W/boot.pid"
 start_helpers
 [ -f "$VD/debugboot" ] && { diagboot & echo $! > "$W/diagboot.pid"; }
+boot_watch &
+echo $! > "$W/boot.pid"
 after_boot &
 echo $! > "$W/afterboot.pid"
 

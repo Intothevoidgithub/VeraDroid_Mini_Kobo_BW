@@ -30,4 +30,24 @@
     <unavailable-feature name="android.hardware.telephony.gsm" />
     <unavailable-feature name="android.hardware.telephony.cdma" />
     <unavailable-feature name="android.hardware.telephony.ims" />
+
+    <!-- phone sensors, mic, network location & non-e-ink software features -->
+    <unavailable-feature name="android.hardware.location.network" />
+    <unavailable-feature name="android.hardware.microphone" />
+    <unavailable-feature name="android.hardware.sensor.accelerometer" />
+    <unavailable-feature name="android.hardware.sensor.compass" />
+    <unavailable-feature name="android.hardware.sensor.gyroscope" />
+    <unavailable-feature name="android.hardware.sensor.light" />
+    <unavailable-feature name="android.hardware.sensor.proximity" />
+    <unavailable-feature name="android.hardware.sensor.barometer" />
+    <unavailable-feature name="android.hardware.sensor.stepcounter" />
+    <unavailable-feature name="android.hardware.sensor.stepdetector" />
+    <unavailable-feature name="android.software.live_wallpaper" />
+    <unavailable-feature name="android.software.print" />
+    <unavailable-feature name="android.software.sip" />
+    <unavailable-feature name="android.software.sip.voip" />
+    <unavailable-feature name="android.software.connectionservice" />
+    <unavailable-feature name="android.software.backup" />
+    <unavailable-feature name="android.software.managed_users" />
+    <unavailable-feature name="android.software.voice_recognizers" />
 </permissions>

@@ -294,6 +294,8 @@ run_action() {
         wifi)
             if [ "$(kobo_wifi_enabled)" = 1 ]; then hint wifi "WI-FI|Wi-Fi 关"; send "wifi 0"
             else hint wifi "WI-FI|Wi-Fi 开"; send "wifi 1"; fi ;;
+        wifipicker)
+            hint wifi "WI-FI|Wi-Fi 设置"; send wifipicker ;;
         app.*)
             pkg=${1#app.}
             case "$pkg" in
@@ -335,12 +337,12 @@ case "$1" in
                 stop_pid=$(cat /tmp/veradroid-stop.pid 2>/dev/null)
                 case "$stop_pid" in ''|*[!0-9]*) ;; *) kill -0 "$stop_pid" 2>/dev/null && exit 0 ;; esac
                 printf '[%s] return to kobo requested by power key\n' "$(date +%H:%M:%S)" >> "$W/veradroid.log"
-                exec sh "$VD/boot/stop.sh"
+                exec sh "$VD/boot/stop.sh" --return >> "$W/veradroid.log" 2>&1
             fi
             POS=t; run_action "${2:-${POWER_LONG:-none}}"
         fi ;;
-    sleep)  power_send sleep ;;
-    wake)   power_send wake ;;
+    sleep)  power_send cover-close ;;
+    wake)   power_send cover-open ;;
     hint)   case "$2" in back) POS=b; hint back "BACK|返回" ;; esac ;;
     poke)   touch "$W/lastinput" 2>/dev/null || true
             kfb_touch_lasttouch ;;

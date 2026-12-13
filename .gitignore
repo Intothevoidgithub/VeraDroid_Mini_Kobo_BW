@@ -1,0 +1,15 @@
+build/
+dist/
+downloads/
+.DS_Store
+__pycache__/
+*.pyc
+*.apk
+!host/kobo/boot/MiniStub-kobo.apk
+!ports/clara-bw/device/MiniWifi.apk
+*.jks
+*.pem
+*.img
+*.log
+*.zip
+*.tar.gz

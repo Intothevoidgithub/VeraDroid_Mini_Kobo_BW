@@ -12,6 +12,13 @@ cd / 2>/dev/null || true
 
 STALE=; [ "$1" = "--stale" ] && STALE=1
 RS=; [ -f "$W/restarting" ] && RS=1
+mini=
+if kobo_is_clara_mini; then
+    mini=1
+fi
+if [ -n "$mini" ] && [ -z "$STALE" ]; then
+    pid_lock_acquire "$W/stopping" 3 3 atomic-dir "$$" || exit 0
+fi
 if [ -z "$STALE" ] && [ -f "$LOG" ]; then
     echo "[$(date +%H:%M:%S)] stop.sh called (parent $PPID)" >> "$LOG"
 fi
@@ -70,9 +77,14 @@ stop_clear_instance() {
     rm -f "$W/instance" 2>/dev/null || true
 }
 
+mini_return_mark() {
+    [ -n "$mini_return_log" ] || return 0
+    t "mini exit: $*" >> "$mini_return_log"
+}
+
 if [ -z "$STALE" ]; then
     echo $$ > /tmp/veradroid-stop.pid
-    trap 'rm -f /tmp/veradroid-stop.pid' EXIT
+    trap 'rm -f /tmp/veradroid-stop.pid; [ -z "$mini" ] || pid_lock_release "$W/stopping" "$$"' EXIT
     sp=$(cat "$W/starting/pid" 2>/dev/null)
     if [ -n "$sp" ] && ! is_ancestor "$sp" && kill -0 "$sp" 2>/dev/null; then
         kill "$sp" 2>/dev/null || true
@@ -82,10 +94,21 @@ if [ -z "$STALE" ]; then
     fi
 fi
 
+mini_return_log=
+if [ -n "$mini" ] && [ "$1" = --return ]; then
+    mini_return_log=$W/mini.return.log
+    : > "$mini_return_log"
+    mini_return_mark 'accepted'
+    display_stop
+    if [ ! -f "$W/sleeping" ] && splash '正在返回 Kobo' 36; then
+        mini_return_mark 'return message submitted'
+    fi
+fi
+
 android_thaw 2>/dev/null || true
 
 ps=
-for f in watchdog guard sleep cmd boot afterboot homeaot prefetch compile weread.prof diagboot; do
+for f in watchdog guard sleep cmd wifi.ui boot afterboot homeaot prefetch compile weread.prof diagboot; do
     p=$(cat "$W/$f.pid" 2>/dev/null)
     [ -n "$p" ] || continue
     is_ancestor "$p" && continue
@@ -99,12 +122,13 @@ done
 p=$(cat "$W/compile.guard" 2>/dev/null); [ -n "$p" ] && kill "$p" 2>/dev/null && ps="$ps $p"
 i=0
 while [ -n "$ps" ] && [ $i -lt 10 ]; do
-    a=; for p in $ps; do kill -0 "$p" 2>/dev/null && a=1; done
+    a=; for p in $ps; do pid_alive "$p" && a=1; done
     [ -n "$a" ] || break
     usleep 100000; i=$((i + 1))
 done
 for p in $ps; do kill -9 "$p" 2>/dev/null || true; done
-for f in watchdog guard sleep cmd boot afterboot homeaot prefetch compile weread.prof diagboot; do rm -f "$W/$f.pid"; done
+mini_return_mark 'host workers stopped'
+for f in watchdog guard sleep cmd wifi.ui boot afterboot homeaot prefetch compile weread.prof diagboot; do rm -f "$W/$f.pid"; done
 # Drop refresh/flush serialization locks after their owners are gone.
 rm -rf "$W/weread.prof.lock" "$W/bat-detail.lock" 2>/dev/null || true
 rm -rf "$W/compile.quit" "$W/compile.guard" "$W/compile.lock" "$W/compile.queue" "$W/booted" "$W/pkglist.stamp" "$W/wifi.rx" "$W/wifi.busy"
@@ -116,10 +140,17 @@ rm -rf "$W/wa.lock."* "$W/offlineupd.lock" 2>/dev/null || true
 rm -rf "$W"/saver.* 2>/dev/null || true
 rm -f "$W/wa.du" "$W/wa.du.tmp".* "$W/installing" "$W/aot.pid" 2>/dev/null || true
 
+if [ -f "$W/mini.trial.trace" ] && [ -z "$STALE" ]; then
+    tail -c 131072 "$W/input.log" > "$VD/logs/weread-touch-trace.log" || true
+    tail -c 262144 "$W/epd.log" > "$VD/logs/weread-display-trace.log" || true
+    rm -f "$W/mini.trial.trace" "$W/mini.trial.wait" "$W/mini.trial.go"
+fi
+
 croot=$(chroot_root)
 type usb_mtp_stop >/dev/null 2>&1 && usb_mtp_stop
 input_stop
-display_stop
+[ -n "$mini_return_log" ] || display_stop
+mini_return_mark 'USB and input released'
 if [ -z "$STALE" ] && kobo_is_clara_bw && [ -s "$W/epd.log" ]; then
     tail -n 200 "$W/epd.log" > "$VD/logs/epd-last.log" || true
 fi
@@ -140,7 +171,7 @@ case "$cpid" in ''|*[!0-9]*|0|1) cpid= ;; esac
 [ -n "$cpid" ] && [ "$cpid" -gt 1 ] 2>/dev/null || cpid=
 [ "$cpid" = "$$" ] && cpid=
 
-rm -f "$W/fwd.id" "$W/epd.log" "$W/pid" "$W/frozen" "$W/saver_frozen" "$W/saver_nofreeze" "$W/sleeping" "$W/wake.ts" "$W/fl.dimmed" "$W/resolv.conf" "$W/input.log" "$W/input.err" "$W/power.fifo"
+rm -f "$W/fwd.id" "$W/epd.log" "$W/pid" "$W/frozen" "$W/saver_frozen" "$W/saver_nofreeze" "$W/sleeping" "$W/wake.ts" "$W/fl.dimmed" "$W/resolv.conf" "$W/input.log" "$W/input.err" "$W/power.fifo" "$W/mini.standby.since" "$W/mini.launch.ready"
 stop_clear_instance
 
 # Kill the entire pre-pivot namespace process group first, so a slow sqlite/WAL
@@ -150,7 +181,7 @@ if [ -n "$cpid" ] && kill -0 "$cpid" 2>/dev/null; then
         kill -CONT "-$cpid" 2>/dev/null || kill -CONT "$cpid" 2>/dev/null || true
         kill -9 "-$cpid" 2>/dev/null || kill -9 "$cpid" 2>/dev/null || true
         _cw=0
-        while [ "$_cw" -lt 20 ] && kill -0 "$cpid" 2>/dev/null; do
+        while [ "$_cw" -lt 20 ] && pid_alive "$cpid"; do
             usleep 100000 2>/dev/null || sleep 0.1 2>/dev/null || sleep 1
             _cw=$((_cw + 1))
         done
@@ -168,7 +199,11 @@ while [ $i -lt 20 ]; do
     kill -9 $cp 2>/dev/null || true
     usleep 200000; i=$((i + 1))
 done
-[ -n "$(chroot_pids "$croot")" ] && t "stop: remaining container pids: $(chroot_pids "$croot" | tr '\n' ' ')"
+if [ -n "$cp" ]; then
+    remaining=$(chroot_pids "$croot")
+    [ -z "$remaining" ] || t "stop: remaining container pids: $(printf '%s\n' "$remaining" | tr '\n' ' ')"
+fi
+mini_return_mark 'Android process sweep finished'
 
 awk -v r="$R/" 'index($2, r) == 1 { print length($2), $2 }' /proc/mounts | sort -rn | while read -r _ m; do
     umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
@@ -210,17 +245,33 @@ rm -f "$W/cmdline"
 # Persist buffered battery detail rows while $SYS/data is still mounted.
 type bat_detail_flush >/dev/null 2>&1 && bat_detail_flush || true
 rm -rf "$W/kfb"
-sys_holders_kill
+if [ -z "$mini" ] || { grep -Fq " $SYS " /proc/mounts && ! umount "$SYS" 2>/dev/null; }; then
+    sys_holders_kill
+fi
+for _sw in "$SYS/.vd-compile.swap" "$VD/.vd-compile.swap"; do
+    if [ -f "$_sw" ]; then
+        swapoff "$_sw" 2>/dev/null || true
+        rm -f "$_sw" 2>/dev/null || true
+    fi
+done
 storage_rc=0
 storage_umount || storage_rc=$?
 [ -z "$RS" ] && userstore_check stop || true
+t "stop: storage cleanup complete (rc=$storage_rc)"
+mini_return_mark "storage cleanup finished rc=$storage_rc"
 log_persist || t "stop: could not persist $LOG"
 sync
 
+mini_return_mark 'filesystem sync finished'
 if [ -n "$RS" ]; then
     rm -f "$W/restarting"
 else
-    framework_start
+    framework_start --synced
+    mini_return_mark 'Kobo UI handoff returned'
+fi
+if [ -n "$mini_return_log" ]; then
+    cat "$mini_return_log" >> "$VD/logs/return-timing.log"
+    rm -f "$mini_return_log"
 fi
 [ "$storage_rc" = 0 ] || exit "$storage_rc"
 echo stopped

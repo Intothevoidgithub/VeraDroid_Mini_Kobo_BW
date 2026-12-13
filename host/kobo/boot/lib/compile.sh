@@ -519,7 +519,20 @@ compile_mem_ok() { [ "$(mem_avail_mb)" -ge "$(compile_mem_need)" ]; }
 compile_active_abort_mb() { if lowmem_ram; then echo ${COMPILE_ACTIVE_ABORT_MB_LOW:-100}; else echo ${COMPILE_ACTIVE_ABORT_MB:-200}; fi; }
 compile_dexopt_pids() { # package [system APK basename]
     [ -n "$1" ] || return 0
-    for cdp_p in $(pgrep -x dex2oat 2>/dev/null) $(pgrep -x patchoat 2>/dev/null); do
+    cdp_list=$(pidof dex2oat 2>/dev/null; echo; pidof patchoat 2>/dev/null)
+    if [ -z "$(printf '%s' "$cdp_list" | tr -d ' \n\r\t')" ]; then
+        cdp_list=
+        for cdp_c in /proc/[0-9]*/comm; do
+            [ -r "$cdp_c" ] || continue
+            read -r cdp_n < "$cdp_c" 2>/dev/null || continue
+            if [ "$cdp_n" = dex2oat ] || [ "$cdp_n" = patchoat ]; then
+                cdp_id=${cdp_c#/proc/}
+                cdp_list="$cdp_list ${cdp_id%/comm}"
+            fi
+        done
+    fi
+    for cdp_p in $cdp_list; do
+        case "$cdp_p" in ''|*[!0-9]*) continue ;; esac
         # patchoat can pass only file descriptors. Check their targets as well as argv.
         {
             tr '\0' '\n' < "/proc/$cdp_p/cmdline"
@@ -604,7 +617,7 @@ compile_babysit() { # cmd PID, package, optional system APK basename
                 fi
             fi
         fi
-        if [ -z "$killed" ]; then
+        if [ -z "$killed" ] && [ "${COMPILE_FAST:-0}" != 1 ]; then
             for cbs_pid in $(compile_dexopt_pids "$2" "${3:-}"); do
                 for cbs_task in /proc/$cbs_pid/task/*; do
                     cbs_tid=${cbs_task##*/}
@@ -677,7 +690,12 @@ compile_keep_end() { # oat 目录  输出文件
 compile_pm_start() { # pkg 输出文件 cmd 参数...
     cps_p=$1; cps_out=$2; shift 2
     cps_o=$(compile_keep_begin "$cps_p")
-    adb_sh "cmd package compile $*" > "$cps_out" 2>&1 &
+    if [ -n "${COMPILE_HARD_TIMEOUT:-}" ]; then
+        busybox timeout -s KILL "$COMPILE_HARD_TIMEOUT" sh "$VD/boot/ashell.sh" \
+            exec cmd package compile "$@" > "$cps_out" 2>&1 &
+    else
+        adb_sh "cmd package compile $*" > "$cps_out" 2>&1 &
+    fi
     cp_=$!; cpg_=
     if [ -n "$cps_o" ]; then compile_keep_guard $cp_ "$cps_o" "$cps_out" </dev/null >>$LOG 2>&1 & cpg_=$!; fi
 }
@@ -772,6 +790,9 @@ compile_one() { # pkg mode force
     compile_pm_start "$pkg" $W/compile.out -m $mode -f $pkg
     compile_babysit $cp_ "$pkg"
     compile_pm_wait; rc=$?
+    if [ -n "${COMPILE_HARD_TIMEOUT:-}" ] && [ "$rc" -ge 128 ]; then
+        compile_preempt_pkg "$pkg" || true
+    fi
     sec=$(( $(cut -d. -f1 /proc/uptime) - s ))
     f=$(odex_filter "$pkg")
     ab=$(cat $W/compile.abort 2>/dev/null)

@@ -7,8 +7,8 @@
 # can't create .../freezer/vd/freezer.state: nonexistent directory）——freeze/thaw 前一律确保目录在。
 freezer_setup() {
     mkdir -p $W/freezer
-    if grep -qw freezer /proc/cgroups 2>/dev/null; then
-        grep -q " $W/freezer " /proc/mounts || mount -t cgroup -o freezer freezer $W/freezer || return 1
+    if grep -qw freezer /proc/cgroups 2>/dev/null &&
+        { grep -q " $W/freezer " /proc/mounts || mount -t cgroup -o freezer freezer "$W/freezer"; }; then
         echo cgroup > $W/fzmode
     else
         echo signal > $W/fzmode
@@ -40,6 +40,7 @@ vinput_reset() {
     return 0
 }
 android_freeze() {
+    local stopped
     freezer_setup || return 1
     vinput_reset freeze
     # sync 不再挡在冻结前面：真机上它要等镜像文件的脏页全部写完（几十秒），屏保 / 返回 Kobo 都被它拖住。
@@ -47,7 +48,12 @@ android_freeze() {
     ( ( sync ) </dev/null >/dev/null 2>&1 & )
     if fz_signal; then
         wd_release 2>/dev/null
-        kill -STOP $(ns_pids) 2>/dev/null
+        stopped=$(ns_pids)
+        [ -n "$stopped" ] || return 1
+        if ! kill -STOP $stopped 2>/dev/null; then
+            kill -CONT $stopped 2>/dev/null || true
+            return 1
+        fi
         echo FROZEN > $FZ/state
         cpu_gov_set powersave 2>/dev/null || true
         return 0
