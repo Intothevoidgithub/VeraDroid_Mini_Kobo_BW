@@ -9,6 +9,7 @@
 - **一键安装脚本**（`install-macos.sh` / `install-windows.ps1`）与一次性全量 Release 安装包。
 
 ### 修复
+- **放宽 Clara BW 固件号硬限制**：注释掉 `boot/lib/kobo.sh` 中对 `4.46.23836` 的精确版本号写死限制，改为直接校验 `4.9.77` 内核与 `hwtcon`/`binder`/`vndbinder`/`ashmem`/`uinput` 运行能力，避免 `N365` 其他固件版本误报「内核模块加载失败」。
 - **彻底修复 Clara BW MTK Wi-Fi 唤醒断网 & 假死问题**：在 `boot/lib/kobo.sh` 中补齐 `/proc/driver/wmt_dbg` LPBK 复位时序，改为先等 `wlan0` 就绪并确认 `wpa_cli ping` → 主动扫频并等 `wpa_state=COMPLETED` → 再执行 `dhcpcd`，失败自动重置重试一次。
 - **彻底修复待机高耗电问题**：修复 `boot/lib/sleep.sh` 的 `sleep_transfer_busy()` 误判残留编译锁目录导致无法冻结 Android 与 `mem` 挂起的问题，增强 `mini_deep_suspend()` 重试与误唤醒重睡逻辑。
 - **彻底修复 Clara BW 透明屏保不显示**：改用 `fbink-img -q -b` 写入 `/dev/fb0` + 新版 `bin/fbink -q -w -s -W GC16` 触发 MTK `hwtcon` 刷新并等待完成；补齐控制面板 `savertrans` 持久化处理。

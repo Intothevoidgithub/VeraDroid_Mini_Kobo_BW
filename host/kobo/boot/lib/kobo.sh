@@ -24,7 +24,9 @@ kobo_clara_binder_minor() {
 }
 
 kobo_clara_runtime_ready() {
-    [ -f "$VD/CLARA_BW_EXPERIMENTAL" ] && [ "$(kobo_firmware)" = 4.46.23836 ] &&
+    [ -f "$VD/CLARA_BW_EXPERIMENTAL" ] &&
+        # 放宽固件版本号硬限制，改为校验内核版本与所需设备节点（保留原精确限制注释备查）：
+        # [ "$(kobo_firmware)" = 4.46.23836 ] &&
         [ "$(uname -r)" = 4.9.77 ] && [ "$(cat /sys/class/graphics/fb0/name 2>/dev/null)" = hwtcon ] &&
         [ -c /dev/binder ] && [ -c /dev/uinput ] && [ -c /dev/ashmem ] &&
         [ -n "$(kobo_clara_binder_minor)" ]
