@@ -2,6 +2,8 @@
 
 将 **VeraDroid Mini** 深度适配并优化到 **Kobo Clara BW（N365）**，用于流畅运行纯官方 **微信读书墨水屏版**。Android 7.1.1 在 Kobo 原厂内核上从独立 ext4 镜像启动，通过 NickelMenu 一键进入阅读，退出即返回 Kobo 原生界面。
 
+> **免责声明**：本项目仅为个人折腾与技术思路分享，仅供学习与参考，与 Rakuten Kobo、腾讯微信读书及上游 VeraDroid 官方无任何隶属关系。不同设备批次、固件版本和软件环境可能存在差异，**运行效果、数据安全、账号风险及一切可能引发的设备问题均由使用者自行承担**。操作前请务必备份重要书籍与个人数据。
+
 > **免编译、免折腾原包**：已在 [Releases](https://github.com/Intothevoidgithub/VeraDroid_Mini_Kobo_BW/releases) 提供**一次性全量安装包**。只要你的 Kobo 已装好 NickelMenu，下载 Release 压缩包 + 自备纯官方微信读书 APK 即可直接安装使用。
 
 ---
@@ -53,8 +55,12 @@
   ```
 
 #### 方式 B：手动拖拽复制（零命令行）
-1. 用 USB 连接 Kobo，打开 `KOBOeReader` 盘根目录（macOS 可按 `Cmd + Shift + .` 显示隐藏目录 `.adds`）；
-2. 将解压出的 `.adds` 文件夹复制到 `KOBOeReader` 根目录，选择 **「合并 / 替换」**（不会影响已有的 NickelMenu 菜单与其他插件）；
+> ⚠️ **macOS 用户注意**：请**不要**直接把整个 `.adds` 文件夹拖到 `KOBOeReader` 根目录并点「替换」——macOS 访达的“替换”会清空你原有的 `.adds/nm`（NickelMenu）和 KOReader！请按下面步骤**进入 `.adds` 内部逐项复制**：
+
+1. 用 USB 连接 Kobo，打开 `KOBOeReader` 盘根目录（macOS 在访达中按 `Cmd + Shift + .` 显示隐藏目录 `.adds`）；
+2. 打开解压出来的 `.adds` 文件夹，把里面的两项分别复制到 Kobo 原有的 `.adds` 对应位置：
+   - 把 **`.adds/Veradroid-ClaraBW-Mini`** 整个文件夹 → 复制进 `KOBOeReader/.adds/` 目录内；
+   - 把 **`.adds/nm/veradroid_clara_bw_mini`** 这个文件 → 复制进 `KOBOeReader/.adds/nm/` 目录内（不会影响你原有的其他菜单项与插件）；
 3. 把你下载的纯官方微信读书墨水屏版 APK 重命名为 **`WeRead.apk`**，放进：
    ```text
    KOBOeReader/.adds/Veradroid-ClaraBW-Mini/apps/WeRead.apk
@@ -63,7 +69,26 @@
 ### 第 3 步：首次启动
 1. **安全弹出 USB** 并拔线（如在 Kobo 原系统已连好 Wi-Fi 更佳）；
 2. 在 Kobo 主界面打开右下角 **NickelMenu → `Mini - 微信读书`**；
-3. 首次启动会自动创建约 2 GiB 的独立 ext4 系统镜像，并自动安装 `MiniWifi.apk` 与 `WeRead.apk`，全程约 2–4 分钟，请保持开盖等待进度条完成进入微信读书。
+3. 首次启动会自动创建约 2 GiB 的独立 ext4 系统镜像，并自动安装 `MiniWifi.apk` 与 `WeRead.apk`，耗时约 **2–4 分钟**，请保持开盖等待进度条完成进入微信读书。
+
+---
+
+## 重点说明：微信读书预编译（为什么刚装完偏卡、何时变流畅？）
+
+Kobo Clara BW 为单核 1.0 GHz 处理器，Android 7.1.1 下刚装好的微信读书默认处于解释执行（`interpret-only`），必须经过一次 ART `speed-profile` 预编译把热点代码编译成本地机器码后才会真正流畅。完整过程如下：
+
+1. **第 1 次启动（装机阶段）：默认不立刻预编译微信读书**
+   - 首次启动主要负责建盘、安装 `MiniWifi.apk` 和 `WeRead.apk`，并对极小的系统组件（`MiniStub`、`VeraIME`、`MiniWifi`）做几秒钟的 AOT 编译；
+   - 此时直接进入微信读书**会感觉明显卡顿**，这是完全正常的，请先正常登录账号、打开书架并翻看几页书（让 Android ART 收集你的真实高频热点代码）。
+2. **自动触发一次性预编译（推荐，零手动操作）**
+   - 当你在微信读书里正常使用几分钟（ART 收集到 ≥ 4 KB 的实时热点 `primary.prof`）后，**退出返回 Kobo，下一次重新进入 `Mini - 微信读书` 时**（需接通电源或电量 ≥ 30%），系统会自动在启动阶段触发一次性的 `speed-profile` 预编译；
+   - 如果你用的是与内置热点匹配的官方 **2.1.2 (`10245900`)** APK，系统还会自动合并内置热点，覆盖更多常用页面。
+3. **也可以手动提前触发**
+   - 若你使用的是官方 2.1.2 APK，希望不等下一次自动触发就直接编译：连上 USB，在 `KOBOeReader/.adds/Veradroid-ClaraBW-Mini/` 下新建一个空文件 **`COMPILE_WEREAD_ONCE`**（要求接通电源或电量 ≥ 50%），弹出 USB 重新进入 `Mini - 微信读书` 即可立刻开始编译。
+4. **预编译时长与注意事项（务必仔细看）**
+   - ⏱️ **耗时**：单核 CPU 编译大型 APK 较慢，**保守预计需要 10 分钟左右**（期间启动进度条可能会停留较久，并非死机）；
+   - 🔋 **电量与防中断**：建议**插着充电线**进行，或保证电量充足；**编译期间请保持开盖，切勿合盖休眠、切勿长按电源键强退或断电**，耐心等待它自动完成并弹出微信读书界面；
+   - ✅ **如何确认编译已生效**：一次编译完成后永久生效（直到你主动升级新版微信读书 APK）。连上 USB 查看 `.adds/Veradroid-ClaraBW-Mini/logs/performance.log`，若看到 `art=speed-profile` 即表示预编译已成功启用，之后打开书与翻页流畅度会有明显改善。
 
 ---
 
@@ -95,7 +120,7 @@
 ### 4. 以后怎么无痛升级官方微信读书？
 1. 返回 Kobo 连上 USB，把新版本**纯官方**微信读书墨水屏版 APK 重命名为 `WeRead.apk`，放入 `.adds/Veradroid-ClaraBW-Mini/apps/WeRead.apk`；
 2. 弹出 USB 重新进入 `Mini - 微信读书`，系统会自动覆盖安装（**保留登录态与本地书架**）、自动清理安装包并重新应用组件精简；
-3. 正常阅读翻页几分钟积累热点后，下次开机或充电时会自动后台触发一次 `speed-profile` 编译恢复丝滑。
+3. 正常阅读翻页几分钟积累热点后，下次重新进入 `Mini - 微信读书` 时会自动触发一次性 `speed-profile` 预编译（保守预计 10 分钟左右，期间请保持开盖不中断），编译完成后即可恢复流畅。
 
 ---
 
