@@ -7,8 +7,10 @@ __pycache__/
 *.apk
 !host/kobo/boot/MiniStub-kobo.apk
 !ports/clara-bw/device/MiniWifi.apk
+!ports/clara-bw/device/QuickPanel.apk
 *.jks
 *.pem
+*.pk8
 *.img
 *.log
 *.zip

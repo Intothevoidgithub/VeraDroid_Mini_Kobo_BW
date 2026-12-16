@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.veradroid.clarapanel" android:versionCode="5" android:versionName="1.4">
+    <uses-sdk android:minSdkVersion="25" android:targetSdkVersion="25"/>
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <application android:label="Clara 前光" android:allowBackup="false" android:hardwareAccelerated="false">
+        <activity android:name=".QuickPanel" android:exported="true" android:launchMode="singleTop"
+            android:excludeFromRecents="true" android:theme="@style/Panel"/>
+        <service android:name=".BatteryHud" android:exported="true"/>
+    </application>
+</manifest>

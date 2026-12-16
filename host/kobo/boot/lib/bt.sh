@@ -441,6 +441,14 @@ bt_release() { alive "$W/bt.pid" && kill -USR1 "$(cat "$W/bt.pid")" 2>/dev/null 
 bt_grab()    { alive "$W/bt.pid" && kill -USR2 "$(cat "$W/bt.pid")" 2>/dev/null || true; return 0; }
 
 bt_stop() {
+    # This port does not start the Libra UART stack on Clara BW. Avoid
+    # process scans and radio-off delays unless there is actual state to undo.
+    if kobo_is_clara_mini && ! bt_supported &&
+        [ ! -e "$W/bt.pid" ] && [ ! -e "$W/bt.node" ] && [ ! -e "$W/bluetoothd.pid" ] &&
+        [ ! -e "$W/bt-hci.pid" ] && [ ! -e "$W/bluealsa.pid" ] && [ ! -e "$W/bt-audio.pid" ] &&
+        [ ! -d "$W/bt.op" ] && ! grep -q ' /var/lib/bluetooth ' /proc/mounts 2>/dev/null; then
+        return 0
+    fi
     bt_bridge_stop
     bt_radio_off 2>/dev/null || true
     rm -rf "$W/bt.op" 2>/dev/null || true

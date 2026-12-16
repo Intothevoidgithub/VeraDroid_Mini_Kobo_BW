@@ -5,7 +5,12 @@
 VD=${VD:-$(cd "$(dirname "$0")/.." && pwd)}
 export VD
 . "$VD/boot/lib/common.sh"
-for m in settings memory freeze framework container bt input network usb energy; do
+if kobo_is_clara_mini && [ ! -e "$VD/DISABLE_QUICK_PANEL" ]; then
+    _st_mods="settings memory freeze framework container input network"
+else
+    _st_mods="settings memory freeze framework container bt input network usb energy"
+fi
+for m in $_st_mods; do
     [ -f "$VD/boot/lib/$m.sh" ] && . "$VD/boot/lib/$m.sh"
 done
 cd / 2>/dev/null || true
@@ -108,7 +113,7 @@ fi
 android_thaw 2>/dev/null || true
 
 ps=
-for f in watchdog guard sleep cmd wifi.ui boot afterboot homeaot prefetch compile weread.prof diagboot; do
+for f in watchdog guard sleep sleep.wifi cmd wifi.ui quick quick.wifi boot afterboot homeaot prefetch compile weread.prof diagboot; do
     p=$(cat "$W/$f.pid" 2>/dev/null)
     [ -n "$p" ] || continue
     is_ancestor "$p" && continue
@@ -128,7 +133,7 @@ while [ -n "$ps" ] && [ $i -lt 10 ]; do
 done
 for p in $ps; do kill -9 "$p" 2>/dev/null || true; done
 mini_return_mark 'host workers stopped'
-for f in watchdog guard sleep cmd wifi.ui boot afterboot homeaot prefetch compile weread.prof diagboot; do rm -f "$W/$f.pid"; done
+for f in watchdog guard sleep sleep.wifi cmd wifi.ui quick quick.wifi boot afterboot homeaot prefetch compile weread.prof diagboot; do rm -f "$W/$f.pid"; done
 # Drop refresh/flush serialization locks after their owners are gone.
 rm -rf "$W/weread.prof.lock" "$W/bat-detail.lock" 2>/dev/null || true
 rm -rf "$W/compile.quit" "$W/compile.guard" "$W/compile.lock" "$W/compile.queue" "$W/booted" "$W/pkglist.stamp" "$W/wifi.rx" "$W/wifi.busy"
@@ -139,12 +144,6 @@ rm -f "$W/appslim.sig" "$W/appslim.mtime" 2>/dev/null || true
 rm -rf "$W/wa.lock."* "$W/offlineupd.lock" 2>/dev/null || true
 rm -rf "$W"/saver.* 2>/dev/null || true
 rm -f "$W/wa.du" "$W/wa.du.tmp".* "$W/installing" "$W/aot.pid" 2>/dev/null || true
-
-if [ -f "$W/mini.trial.trace" ] && [ -z "$STALE" ]; then
-    tail -c 131072 "$W/input.log" > "$VD/logs/weread-touch-trace.log" || true
-    tail -c 262144 "$W/epd.log" > "$VD/logs/weread-display-trace.log" || true
-    rm -f "$W/mini.trial.trace" "$W/mini.trial.wait" "$W/mini.trial.go"
-fi
 
 croot=$(chroot_root)
 type usb_mtp_stop >/dev/null 2>&1 && usb_mtp_stop

@@ -223,6 +223,10 @@ display_prepare() {
     for _pf in appknobs.pkg appprof appknobs density.apps density.fg hostnet settings wrmaint.txt; do
         : > "$X/$_pf" && chown 0:0 "$X/$_pf" && chmod 0644 "$X/$_pf" || return 1
     done
+    # Reserve the private IPC directory before Android can create entries.
+    if kobo_is_clara_mini; then
+        mkdir -m 0700 "$X/quick" || t 'mini: quick panel directory unavailable'
+    fi
     mkdir -m 0755 "$X/saver" && chown 0:0 "$X/saver" || return 1
     # cmd_fifo_permissions() exclusively owns $X/ctl permissions (like $X/home); only $X itself is sticky.
     chmod 1777 "$X"
@@ -1013,8 +1017,12 @@ preloaded_slim_mount() {
     return 0
 }
 
-# Non-destructive Kobo control panel overlay ("返回 Kobo >" + "寻 Wi-Fi 设置 >").
+# Non-destructive Kobo control panel overlay ("返回 Kobo >" + "Wi-Fi 设置 >").
+# Skipped on Clara BW Mini when QuickPanel is active (only needed for legacy MiniPanel fallback).
 ministub_kobo_mount() {
+    if kobo_is_clara_mini && [ ! -e "$VD/DISABLE_QUICK_PANEL" ]; then
+        return 0
+    fi
     [ -s "$VD/boot/MiniStub-kobo.apk" ] && [ -f "$R/system/priv-app/MiniStub/MiniStub.apk" ] || return 0
     mkdir -p "$R/dev/vdlib" && cp "$VD/boot/MiniStub-kobo.apk" "$R/dev/vdlib/MiniStub-kobo.apk" &&
         chmod 644 "$R/dev/vdlib/MiniStub-kobo.apk" &&
@@ -1192,7 +1200,7 @@ container_start() {
         fi
     fi
     # Install Kobo BlueALSA primary Audio HAL so AudioFlinger can stream 44.1kHz PCM to /dev/kfb/audio.fifo
-    if [ -f "$VD/bin/audio.primary.kindle.so" ] && [ -d "$R/system/lib/hw" ]; then
+    if ! { kobo_is_clara_mini && [ "${NOAUDIO:-1}" = 1 ]; } && [ -f "$VD/bin/audio.primary.kindle.so" ] && [ -d "$R/system/lib/hw" ]; then
         if ! cmp -s "$VD/bin/audio.primary.kindle.so" "$R/system/lib/hw/audio.primary.kindle.so"; then
             cp "$VD/bin/audio.primary.kindle.so" "$R/system/lib/hw/audio.primary.kindle.so.new" \
                 && chmod 644 "$R/system/lib/hw/audio.primary.kindle.so.new" \
@@ -1252,6 +1260,29 @@ container_start() {
                 && mv -f "$uf_dst.new" "$uf_dst" \
                 && t "container: installed veradroid_eink_unavailable_features.xml"
         fi
+    fi
+    # Install monochrome emoji & symbol fallback fonts into /system/fonts/ so Android's stock
+    # fonts.xml picks them up automatically (fixes tofu boxes in WeRead comments on slim rootfs).
+    if [ -d "$VD/boot/fonts" ] && [ -d "$R/system/fonts" ] &&
+        [ ! -L "$R/system" ] && [ ! -L "$R/system/fonts" ]; then
+        for _sf_pair in \
+            "NotoEmoji-Regular.ttf:NotoColorEmoji.ttf" \
+            "NotoSansSymbols2-Regular.ttf:NotoSansSymbols-Regular-Subsetted2.ttf"; do
+            _sf_src="$VD/boot/fonts/${_sf_pair%%:*}"
+            _sf_dst="$R/system/fonts/${_sf_pair#*:}"
+            [ -f "$_sf_src" ] && [ ! -L "$_sf_src" ] || continue
+            if [ -L "$_sf_dst" ] || [ -d "$_sf_dst" ]; then
+                continue
+            fi
+            if ! cmp -s "$_sf_src" "$_sf_dst" 2>/dev/null; then
+                _sf_tmp=$(mktemp "$R/system/fonts/.vd-font.XXXXXX" 2>/dev/null) || _sf_tmp=
+                if [ -n "$_sf_tmp" ] && cp "$_sf_src" "$_sf_tmp" && chmod 644 "$_sf_tmp" && mv -f "$_sf_tmp" "$_sf_dst"; then
+                    t "container: installed fallback font ${_sf_pair#*:} (from ${_sf_pair%%:*})"
+                else
+                    [ -n "$_sf_tmp" ] && rm -f "$_sf_tmp" 2>/dev/null || true
+                fi
+            fi
+        done
     fi
     alarmfix_prepare
     onepage_prepare

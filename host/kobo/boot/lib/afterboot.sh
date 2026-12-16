@@ -123,15 +123,30 @@ mini_weread_focused() {
         grep -Eq 'mCurrentFocus=Window\{[^}]*[[:space:]]com\.tencent\.weread\.eink/'
 }
 
+# Android 7.1 Mini uses the same transaction as MiniPanel, NEW_TASK only.
+mini_reader_start_native() {
+    local prefix result
+    prefix=$(vd_in 2>/dev/null) || return 1
+    [ -n "$prefix" ] || return 1
+    result=$(vd_timeout 4 $prefix /system/bin/service call activity 3 \
+        null i32 -1 i32 -1 i32 0 i32 -1 i32 268435456 i32 -1 \
+        s16 com.tencent.weread.eink s16 com.tencent.weread.LauncherActivity \
+        i32 0 i32 0 i32 0 i32 0 i32 -2 i32 -1 \
+        i32 -1 null i32 -1 i32 -1 i32 0 i32 0 i32 0 2>&1) || return 1
+    case "$result" in
+        *'Result: Parcel(00000000 0000000'[0-3]*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 mini_open_weread() {
-    local mini_start_out mini_deadline
+    local mini_start_out mini_deadline fallback_at now native=0
     [ "$(cat "$W/instance" 2>/dev/null)" = "$VD" ] || return 1
     if ! pkg_installed com.tencent.weread.eink; then
         t 'mini: WeRead not installed; check apps/WeRead.apk and the install log'
         return 1
     fi
     alive "$W/compile.pid" || { rm -f "$W/mini.compiling"; rmdir "$W/compile.lock" 2>/dev/null || true; compile_keep_cleanup; }
-    mini_seed_weread_profile || t 'mini: could not seed the WeRead ART profile'
     type appprof_fg >/dev/null 2>&1 && appprof_fg com.tencent.weread.eink
     input_launch_uncap
     # KioskActivity can already have brought WeRead to the foreground during boot.
@@ -140,19 +155,36 @@ mini_open_weread() {
         mini_weread_ready 'already-focused'
         return 0
     fi
-    # -W waits inside ActivityManager, including for an activity that redirects to
-    # the reader. On a busy device this held the boot splash for several minutes.
-    mini_start_out=$(busybox timeout -s KILL 8 sh "$VD/boot/ashell.sh" exec am start -n \
-        com.tencent.weread.eink/com.tencent.weread.LauncherActivity 2>&1)
-    printf '%s\n' "$mini_start_out" | tail -n 10 >> "$LOG"
-    mini_deadline=$(( $(cut -d. -f1 /proc/uptime) + 35 ))
-    while alive "$W/pid" && [ "$(cut -d. -f1 /proc/uptime)" -lt "$mini_deadline" ]; do
+    # Give an existing kiosk launch a short head start without a second JVM.
+    read -r now _ < /proc/uptime
+    mini_deadline=$(( ${now%%.*} + 35 ))
+    fallback_at=0
+    if pidof com.tencent.weread.eink >/dev/null 2>&1; then
+        fallback_at=$(( ${now%%.*} + 4 ))
+    fi
+    while alive "$W/pid"; do
+        read -r now _ < /proc/uptime
+        now=${now%%.*}
+        [ "$now" -lt "$mini_deadline" ] || break
+        if [ "$now" -ge "$fallback_at" ]; then
+            if [ "$native" = 0 ] && mini_reader_start_native; then
+                native=1
+                fallback_at=$((now + 12))
+                t 'mini: reader requested via Binder'
+            else
+                # One bounded compatibility fallback if the reader never gains focus.
+                mini_start_out=$(busybox timeout -s KILL 8 sh "$VD/boot/ashell.sh" exec am start -n \
+                    com.tencent.weread.eink/com.tencent.weread.LauncherActivity 2>&1)
+                printf '%s\n' "$mini_start_out" | tail -n 10 >> "$LOG"
+                fallback_at=$mini_deadline
+            fi
+        fi
+        sleep 1
         if mini_weread_focused; then
             t 'mini: WeRead window focused'
             mini_weread_ready 'window-focused'
             return 0
         fi
-        sleep 2
     done
     t 'mini: WeRead focus was not confirmed'
     return 1
@@ -160,8 +192,9 @@ mini_open_weread() {
 
 mini_weread_ready() {
     [ ! -f "$W/mini.launch.ready" ] || return 0
-    touch "$W/mini.launch.ready"
     local filter memory up
+    read -r up _ < /proc/uptime
+    printf '%s\n' "$up" > "$W/mini.launch.ready"
     filter=$(odex_filter com.tencent.weread.eink)
     memory=$(awk '$1 == "MemAvailable:" { print $2; exit }' /proc/meminfo)
     read -r up _ < /proc/uptime || up=unknown
@@ -178,42 +211,20 @@ mini_fast_boot_ready() {
     done
 }
 
-# Automatically schedule one-time speed-profile AOT after an APK upgrade once ART
-# has collected >= 4 KB of live reading hotspots, with zero user intervention.
-mini_auto_compile_check() {
-    local package=com.tencent.weread.eink directory apk sha cur_prof cur_sz tried
-    [ ! -f "$VD/COMPILE_WEREAD_ONCE" ] || return 0
-    pkg_installed "$package" || return 0
-    case "$(odex_filter "$package")" in speed-profile|speed|everything) return 0 ;; esac
-    cur_prof=$SYS/data/misc/profiles/cur/0/$package/primary.prof
-    [ -s "$cur_prof" ] || return 0
-    cur_sz=$(wc -c < "$cur_prof" 2>/dev/null | tr -d ' ')
-    case "$cur_sz" in ''|*[!0-9]*) return 0 ;; esac
-    [ "$cur_sz" -ge 4096 ] || return 0
-    if ! kobo_ext_power && [ "$(kobo_battery)" -lt 30 ]; then
-        return 0
-    fi
-    directory=$(app_dir "$package") || return 0
-    apk=$SYS/data/app/$directory/base.apk
-    [ -f "$apk" ] || return 0
-    sha=$(sha256sum "$apk" 2>/dev/null | awk '{print $1}')
-    [ -n "$sha" ] || return 0
-    tried=$(cat "$SYS/data/.vd-auto-compile.sha" 2>/dev/null || true)
-    [ "$sha" != "$tried" ] || return 0
-    printf '%s\n' "$sha" > "$SYS/data/.vd-auto-compile.sha" 2>/dev/null || true
-    : > "$VD/COMPILE_WEREAD_ONCE" 2>/dev/null || return 0
-    t "mini: auto-triggered speed-profile compile for upgraded WeRead (cur=${cur_sz}B)"
-}
-
 mini_compile_weread_once() (
     local request=$VD/COMPILE_WEREAD_ONCE package=com.tencent.weread.eink directory apk old
-    local swap_file= swap_on=0 avail_kb final ref_prof
+    local final cur_filter cur_sz ref_sz ref_after r
     _mcwo_owner=
     [ -f "$request" ] && [ ! -L "$request" ] || return 0
+    case "$(odex_filter "$package")" in
+        speed-profile|speed|everything)
+            rm -f "$request"
+            t 'mini: existing ART code retained, no repeated compilation'
+            return 0 ;;
+    esac
     : > "$W/mini.compiling" 2>/dev/null || true
     trap '
-        if [ "${swap_on:-0}" = 1 ] && [ -n "${swap_file:-}" ]; then swapoff "$swap_file" 2>/dev/null || true; fi
-        rm -f "$SYS/.vd-compile.swap" "$VD/.vd-compile.swap" "$W/mini.compiling" 2>/dev/null || true
+        rm -f "$W/mini.compiling" 2>/dev/null || true
         if [ -n "${_mcwo_owner:-}" ] && [ "$(cat "$W/compile.pid" 2>/dev/null)" = "$_mcwo_owner" ]; then rm -f "$W/compile.pid"; rmdir "$W/compile.lock" 2>/dev/null || true; fi
     ' EXIT
     rm -f "$request" || return 1
@@ -246,32 +257,23 @@ mini_compile_weread_once() (
         t 'mini: reader is still running or Kobo is asleep or busy'; return 1
     fi
     sync 2>/dev/null || true
-    echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
     cur_sz=$(wc -c < "$SYS/data/misc/profiles/cur/0/$package/primary.prof" 2>/dev/null || echo 0)
     ref_sz=$(wc -c < "$SYS/data/misc/profiles/ref/$package/primary.prof" 2>/dev/null || echo 0)
     t "mini: starting speed-profile compile (prev=${cur_filter:-none}, cur=${cur_sz}B, ref=${ref_sz}B, mem_avail=$(mem_avail_mb)MB)"
     # Dedicated full-speed single-thread compile while WeRead is stopped.
     # cmd package compile -m speed-profile -f automatically merges cur/0/primary.prof into ref/primary.prof.
-    COMPILE_FAST=1 COMPILE_RUNNING=auto COMPILE_THREADS=1 COMPILE_MAX_S=600 COMPILE_ABORT_MB=12 COMPILE_HARD_TIMEOUT=660
+    COMPILE_FAST=1 COMPILE_RUNNING=0 COMPILE_THREADS=1 COMPILE_MAX_S=600 COMPILE_ABORT_MB=35 COMPILE_HARD_TIMEOUT=660
     COMPILE_ACTIVE_ABORT_MB_LOW=$COMPILE_ABORT_MB
     compile_one "$package" speed-profile force
-    if [ "$(odex_filter "$package")" != speed-profile ]; then
-        ref_prof=$SYS/data/misc/profiles/ref/$package/primary.prof
-        t "mini: full-profile speed-profile did not finish (filter=$(odex_filter "$package")), retrying with compact upstream profile"
-        mini_seed_weread_profile force || true
-        : > "$SYS/data/misc/profiles/cur/0/$package/primary.prof" 2>/dev/null || true
-        echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
-        compile_one "$package" speed-profile force
-    fi
     ref_after=$(wc -c < "$SYS/data/misc/profiles/ref/$package/primary.prof" 2>/dev/null || echo 0)
     final=$(sha256sum "$apk" | awk '{print $1}')
     t "mini: compile finished filter=$(odex_filter "$package") ref=${ref_sz}B->${ref_after}B apk_before=$old apk_after=$final"
-    # If WeRead auto-restarted mid-compile, stop it once so the launch right after maps the newly compiled base.odex.
-    if compile_app_running "$package"; then
+    # Only a confirmed successful replacement needs a fresh mapping.
+    if [ "$r" = ok ] && compile_app_running "$package"; then
         busybox timeout -s KILL 15 sh "$VD/boot/ashell.sh" exec am force-stop "$package" >/dev/null 2>&1 || true
         sleep 1
     fi
-    [ "$old" = "$final" ] && [ "$(odex_filter "$package")" = speed-profile ]
+    [ "$old" = "$final" ] && [ "${r:-}" = ok ] && [ "$(odex_filter "$package")" = speed-profile ]
 )
 
 # ---- apps 文件夹里装不上的 APK（用户诊断：一个下载不完整的 APK 每次开机都重试，用户一直不知道为什么）----
@@ -370,6 +372,19 @@ afterboot_sysfont_done() {
         settings_publish
     fi
 }
+mini_battery_hud_start() {
+    [ ! -e "$VD/DISABLE_QUICK_PANEL" ] && [ ! -e "$VD/DISABLE_BATTERY_HUD" ] || return 0
+    pkg_installed com.veradroid.clarapanel || return 0
+    (
+        if [ ! -f "$SYS/data/.vd-hud-perm" ]; then
+            adb_sh 'appops set com.veradroid.clarapanel SYSTEM_ALERT_WINDOW allow' >/dev/null 2>&1 &&
+                : > "$SYS/data/.vd-hud-perm" 2>/dev/null || true
+        fi
+        adb_sh 'am startservice -n com.veradroid.clarapanel/.BatteryHud' >/dev/null 2>&1 &&
+            t 'mini: battery HUD started' || true
+    ) </dev/null >>"$LOG" 2>&1 &
+}
+
 mini_appslim_ensure() {
     local list=$SYS/appslim/com.tencent.weread.eink.list dir apk=
     dir=$(app_dir com.tencent.weread.eink 2>/dev/null) && apk=$SYS/data/app/$dir/base.apk
@@ -379,40 +394,6 @@ mini_appslim_ensure() {
     fi
     type appslim_apply >/dev/null 2>&1 || return 0
     ( appslim_lowprio; appslim_apply com.tencent.weread.eink boot ) </dev/null >>"$LOG" 2>&1 &
-}
-
-# One-time speed AOT for tiny Mini system UI packages (MiniStub 58KB + VeraIME),
-# so pulling down the control panel and opening the keyboard never run interpreted.
-mini_sys_aot() {
-    local ap name pkg o f need=
-    for ap in MiniStub:com.veradroid.mini VeraIME:com.veradroid.ime; do
-        name=${ap%%:*}; pkg=${ap#*:}
-        o=$SYS/data/dalvik-cache/arm/system@priv-app@${name}@${name}.apk@classes.dex
-        [ -f "$o" ] || o=$SYS/data/dalvik-cache/arm/system@app@${name}@${name}.apk@classes.dex
-        [ -f "$o" ] || continue
-        f=$(dd if="$o" bs=4096 count=4 2>/dev/null | tr '\0' '\n' 2>/dev/null | sed -n '/^compiler-filter$/{n;p;q;}')
-        case "$f" in speed|everything) continue ;; esac
-        need="$need $pkg"
-    done
-    if pkg_installed com.veradroid.wifi; then
-        _mw_o=$(ls "$SYS"/data/app/com.veradroid.wifi-*/oat/arm/base.odex 2>/dev/null | head -1)
-        _mw_f=
-        [ -f "$_mw_o" ] && _mw_f=$(dd if="$_mw_o" bs=4096 count=4 2>/dev/null | tr '\0' '\n' 2>/dev/null | sed -n '/^compiler-filter$/{n;p;q;}')
-        case "$_mw_f" in speed|everything) ;; *) need="$need com.veradroid.wifi" ;; esac
-    fi
-    [ -n "$need" ] || return 0
-    (
-        read -r _msa_p _ < /proc/self/stat 2>/dev/null || _msa_p=
-        [ -n "$_msa_p" ] && renice -n 19 -p "$_msa_p" >/dev/null 2>&1 || true
-        sleep 25
-        for pkg in $need; do
-            alive "$W/pid" || exit 0
-            [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/mini.compiling" ] && exit 0
-            t "mini: aot speed $pkg"
-            adb_sh "cmd package compile -m speed -f $pkg" >/dev/null 2>&1 || true
-        done
-        t "mini: system UI AOT done ($need)"
-    ) </dev/null >>"$LOG" 2>&1 &
 }
 
 after_boot() {
@@ -465,21 +446,15 @@ after_boot() {
         t 'mini: fast path for the installed reader'
         adb_sh 'setprop pm.dexopt.install interpret-only; setprop pm.dexopt.bg-dexopt interpret-only' >/dev/null 2>&1 || true
         dns_apply
-        if [ -f "$VD/state/weread-interaction.once" ] && [ -f "$VD/COMPILE_WEREAD_ONCE" ]; then
-            . "$VD/boot/weread-trial-cold.sh"
-            . "$VD/boot/weread-interaction-trial.sh"
-            interaction_trial || true
-        else
-            mini_auto_compile_check || true
-            mini_compile_weread_once || true
-            mini_open_weread
-        fi
+        type time_format_apply >/dev/null 2>&1 && time_format_apply
+        [ ! -f "$VD/COMPILE_WEREAD_ONCE" ] || mini_compile_weread_once || true
+        mini_open_weread
         lmk_tune
         proc_limit_apply
         tune_vm_reapply
         trust_unlock
         mini_appslim_ensure
-        mini_sys_aot
+        mini_battery_hud_start
         return
     fi
     # 有些机型/模拟器上 epd 收不到 Android 首帧，splash_end 的 FULL 也可能落在 e-ink 尚未就绪时；
@@ -719,16 +694,11 @@ RDME
     [ -n "$AB_ONCE" ] && [ -n "$ABV" ] && echo "$ABV" > $ABM
     if kobo_is_clara_mini; then
         dns_apply
-        if [ -f "$VD/state/weread-interaction.once" ] && [ -f "$VD/COMPILE_WEREAD_ONCE" ]; then
-            . "$VD/boot/weread-trial-cold.sh"
-            . "$VD/boot/weread-interaction-trial.sh"
-            interaction_trial || true
-        else
-            mini_auto_compile_check || true
-            mini_compile_weread_once || true
-            mini_open_weread
-        fi
+        type time_format_apply >/dev/null 2>&1 && time_format_apply
+        [ ! -f "$VD/COMPILE_WEREAD_ONCE" ] || mini_compile_weread_once || true
+        mini_open_weread
         mini_appslim_ensure
+        mini_battery_hud_start
         return
     fi
     if ! kobo_is_clara_bw || [ "${APP_COMPILE:-auto}" != off ]; then

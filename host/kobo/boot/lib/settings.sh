@@ -114,12 +114,16 @@ settings_defaults() {
             HALL_COVER=1
             SLEEP_TIMEOUT=900
             # E-ink tuned display, input, CPU, memory and I/O policy for Clara BW Mini (single-core 1GHz, 448MB RAM).
-            # KFB_HZ=30 keeps VSYNC alignment snappy (~33ms vs 67ms at 15Hz); static reading stays 0 Hz.
+            # Limit intermediate animation frames on the single-core CPU.
             # BOOST_MS=1500 holds 1.0 GHz across cold page turns and book open/close bursts, then drops idle.
             # KFB_SAVER_TRANS=1 keeps the current book page on the e-ink display during sleep (no phone-style blanking).
-            KFB_HZ=30
+            KFB_HZ=20
             KFB_SAVER_TRANS=1
             G_TR=wifipicker
+            # Keep the centre escape gesture even inside the reader.
+            G_EDGE_THIRDS=1
+            G_EB_L=none; G_EB_M=back; G_EB_R=none; G_EB_HOLD=none
+            G_BACK_EXCLUDE=none
             INPUT_RT=5
             G_WINDOW=25
             TOUCH_EDGE_PX=80
@@ -133,6 +137,9 @@ settings_defaults() {
             HEAP_START=12m
             HEAP_MINFREE=4m
             HEAP_MAXFREE=12m
+            HEAP_TARGET_UTIL=0.75
+            MAX_STARTING_BG=1
+            CACHE_DEDUP_QUIET_S=12
             DEX2OAT_XMX=160m
             READAHEAD_KB=128
             LOOP_READAHEAD_KB=64
@@ -147,7 +154,11 @@ settings_defaults() {
     fi
     WEREAD_FONT_LOAD=off
     COMPILE_RUNNING=auto
-    TIME_12_24=auto
+    if kobo_is_clara_mini; then
+        TIME_12_24=24
+    else
+        TIME_12_24=auto
+    fi
     GESTURE_HINT=all
     SYSTEM_FONT=
 }

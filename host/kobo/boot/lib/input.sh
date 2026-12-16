@@ -109,10 +109,6 @@ input_touch_start() {
     getop=${TOUCH_EDGE_TOP_PX:-120}; case "$getop" in ''|*[!0-9]*) getop=120 ;; esac
     gehold=${TOUCH_EDGE_HOLD_MS:-140}; case "$gehold" in ''|*[!0-9]*) gehold=140 ;; esac
     extra=
-    if [ -f "$VD/state/weread-interaction.once" ] && [ -f "$VD/COMPILE_WEREAD_ONCE" ]; then
-        extra=--debug
-        : > "$W/mini.trial.trace"
-    fi
     flip_x_default=0
     if kobo_is_clara_bw; then
         # Clara BW's Cypress digitiser mirrors the portrait X coordinate after the axis swap.

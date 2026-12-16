@@ -27,9 +27,20 @@ case "$1" in
         fi ;;
 esac
 
-for m in settings memory appslim slim freeze kmod framework container bt input network usb sleep status cmd watchdog afterboot splash bootwatch diagboot compile energy tz bgnice saver lock storage webadmin progress; do
-    [ -f "$VD/boot/lib/$m.sh" ] && . "$VD/boot/lib/$m.sh"
-done
+if kobo_is_clara_mini && [ ! -e "$VD/DISABLE_QUICK_PANEL" ]; then
+    # Clara BW Mini with QuickPanel: skip unused Libra 2 / VeraHome modules
+    # (bt, usb MTP, status, energy chart, saver picker, lock, webadmin).
+    _vd_mods="settings memory appslim slim freeze kmod framework container input network sleep cmd watchdog afterboot splash progress bootwatch compile tz bgnice storage"
+    [ -f "$VD/debugboot" ] && _vd_mods="$_vd_mods diagboot"
+    for m in $_vd_mods; do
+        [ -f "$VD/boot/lib/$m.sh" ] && . "$VD/boot/lib/$m.sh"
+    done
+    status_write() { return 0; }
+else
+    for m in settings memory appslim slim freeze kmod framework container bt input network usb sleep status cmd watchdog afterboot splash bootwatch diagboot compile energy tz bgnice saver lock storage webadmin progress; do
+        [ -f "$VD/boot/lib/$m.sh" ] && . "$VD/boot/lib/$m.sh"
+    done
+fi
 
 mkdir -p "$SYS" "$W" "$VD/logs"
 if ! { [ -f "$W/frozen" ] && kill -0 "$(cat "$W/pid" 2>/dev/null)" 2>/dev/null; }; then
@@ -317,7 +328,7 @@ net_setup
 printf '%s\n' "$VD" > "$W/instance" 2>/dev/null || true
 echo "$VD" > "$W/vd"
 container_start || { sh "$VD/boot/stop.sh" >/dev/null 2>&1; exit 1; }
-bat_baseline
+type bat_baseline >/dev/null 2>&1 && bat_baseline
 net_start
 type usb_mtp_stop >/dev/null 2>&1 && usb_mtp_stop
 settings_publish

@@ -41,7 +41,7 @@ mini_launch_feedback() {
         if [ -s "$VD/apps/WeRead.apk" ]; then
             splash_update 96 "正在安装微信读书，请稍候"
         elif [ -f "$VD/COMPILE_WEREAD_ONCE" ] || [ -f "$W/mini.compiling" ]; then
-            splash_update 96 "正在预编译优化微信读书（约 2–5 分钟，请勿关机）"
+            splash_update 96 "正在预编译优化微信读书（可能需要 10 分钟，请勿关机）"
         else
             splash_update 96 "正在打开微信读书"
         fi
@@ -61,7 +61,7 @@ mini_launch_feedback() {
         if [ -f "$W/mini.compiling" ] && [ "$_mlf_comp" != 1 ]; then
             _mlf_comp=1
             deadline=$(( $(bw_now) + 720 ))
-            [ -f "$W/sleeping" ] || splash_update 96 "正在预编译优化微信读书（约 2–5 分钟，请勿关机）"
+            [ -f "$W/sleeping" ] || splash_update 96 "正在预编译优化微信读书（可能需要 10 分钟，请勿关机）"
         fi
         [ -f "$W/sleeping" ] || splash_tick
         sleep 1
@@ -70,6 +70,8 @@ mini_launch_feedback() {
 
 boot_watch() {
     rm -f "$W/splash.dexopt" "$W/boot_completed"
+    local mini_watch=0
+    kobo_is_clara_mini && mini_watch=1
     last=0; last_txt=; forced=; screen_since=
     base_stall=${KFB_BOOT_TIMEOUT:-300}
     case "$base_stall" in *[!0-9]*) base_stall=300 ;; esac
@@ -85,7 +87,7 @@ boot_watch() {
         # Single chroot call per poll with LD_PRELOAD so Bionic jemalloc avoids madvise ENOSYS.
         # During PMS scan (PCT 57..85), fetch DexOptimizer progress in the same chroot instead of a second fork.
         _bw_cmd='export PATH=/system/bin LD_PRELOAD=/system/lib/libkobo_madvise.so:/system/lib/libvdshim.so; [ -f /system/lib/libkobo_madvise.so ] || export LD_PRELOAD=/system/lib/libvdshim.so; logcat -b events -d 2>/dev/null | grep boot_progress; echo "BC=$(getprop sys.boot_completed)"'
-        if [ "${PCT:-0}" -ge 57 ] && [ "${PCT:-0}" -lt 86 ]; then
+        if [ "$mini_watch" = 0 ] && [ "${PCT:-0}" -ge 57 ] && [ "${PCT:-0}" -lt 86 ]; then
             _bw_cmd="$_bw_cmd; logcat -d -s PackageManager.DexOptimizer 2>/dev/null | grep 'Running dexopt' | sed 's/^/DX=/'"
         fi
         out=$($(vd_in) /system/bin/sh -c "$_bw_cmd" 2>/dev/null)

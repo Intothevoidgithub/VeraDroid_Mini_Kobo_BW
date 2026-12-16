@@ -465,7 +465,11 @@ sleep_transfer_busy() {
 # sleep timeout (frontlight off / screensaver). Only the actual freeze/suspend decision
 # waits for the refresh (pid or an in-flight spawn holding the lock).
 sleep_freeze_busy() {
-    sleep_transfer_busy || alive "$W/weread.prof.pid" || [ -d "$W/weread.prof.lock" ]
+    sleep_transfer_busy && return 0
+    # Mini never starts a charge-time profile refresh. A leftover lock alone
+    # must not prevent suspend when no owner is alive.
+    if kobo_is_clara_mini; then alive "$W/weread.prof.pid"; return; fi
+    alive "$W/weread.prof.pid" || [ -d "$W/weread.prof.lock" ]
 }
 
 mini_standby_log() {
@@ -509,7 +513,7 @@ mini_deep_suspend() {
     # Clara BW MTK sequence follows KOReader: mark subsystems, disable RTC wakealarms, wait, then mem.
     # Retries transient -EBUSY (e.g. EPDC/Wi-Fi settling) and re-suspends silently on spurious RTC/PMIC wakeups.
     local state=/sys/power/state extended=/sys/power/state-extended
-    local before after irq_before input_before hall rc i wifi mem_ok spurious_burst spurious_t0 now_s
+    local before after dur irq_before irq_after hall rc i wifi mem_ok spurious_burst spurious_t0 now_s err
     [ ! -e "$VD/DISABLE_MINI_SUSPEND" ] || return 1
     if ! mini_unplugged; then
         mini_suspend_note 'mem deferred: USB power or battery state unknown'
@@ -522,6 +526,17 @@ mini_deep_suspend() {
     if ! { [ -w "$state" ] && [ -w "$extended" ] && grep -qw mem "$state"; }; then
         mini_suspend_note 'mem unavailable: missing kernel power state'
         return 1
+    fi
+    # Cancel any in-flight background Wi-Fi restore from a rapid cover-open/cover-close bounce
+    # so it cannot race with powering down /dev/wmtWifi or abort /sys/power/state.
+    if alive "$W/sleep.wifi.pid"; then
+        kill "$(cat "$W/sleep.wifi.pid" 2>/dev/null)" 2>/dev/null || true
+        rm -f "$W/sleep.wifi.pid"
+        touch "$W/sleep.wifi"
+        usleep 300000
+        if [ -w /dev/wmtWifi ]; then
+            kobo_wifi_set 0 || true
+        fi
     fi
     wifi=$(kobo_wifi_enabled)
     if [ "$wifi" = 1 ]; then
@@ -573,26 +588,29 @@ mini_deep_suspend() {
         sync
         kobo_rtc_wakeup_set disabled
         kobo_hall_wakeup_set "$hall"
-        irq_before=$(kobo_wake_irq_sum "$hall")
-        input_before=$(stat -c %Y "$W/lastinput" 2>/dev/null || echo 0)
         mem_ok=0
+        dur=0
         i=0
         while [ "$i" -lt 5 ]; do
             mini_unplugged || break
             i=$((i + 1))
-            if [ "$(kobo_wake_irq_sum "$hall")" != "$irq_before" ] ||
-                [ "$(stat -c %Y "$W/lastinput" 2>/dev/null || echo 0)" != "$input_before" ]; then
-                printf '0\n' > "$extended" 2>/dev/null || true
-                kobo_rtc_wakeup_set enabled
-                return 0
-            fi
+            # Never wake on touchscreen mtime ($W/lastinput) or IRQ churn from a FAILED mem try:
+            # veradroid-input stays live on the host, so real cover-open/power events arrive via
+            # $W/power.fifo (caught by sleep_wait_1s below). Only compare wake IRQs across a
+            # successful /sys/power/state suspend cycle.
+            irq_before=$(kobo_wake_irq_sum "$hall")
             [ "$i" -eq 1 ] && [ "$spurious_burst" -eq 0 ] && mini_standby_log 'mem requested'
             read -r before _ < /proc/uptime
             if printf 'mem\n' > "$state" 2>"$W/suspend.err"; then
                 read -r after _ < /proc/uptime
+                dur=$(( ${after%%.*} - ${before%%.*} ))
                 mem_ok=1
-                mini_standby_log "mem returned after $(( ${after%%.*} - ${before%%.*} ))s"
+                mini_standby_log "mem returned after ${dur}s"
                 break
+            fi
+            if [ "$i" -eq 1 ]; then
+                err=$(tr '\n' ' ' < "$W/suspend.err" 2>/dev/null)
+                [ -n "$err" ] && mini_standby_log "mem retry after try 1 err=$err"
             fi
             sleep_wait_1s
             if [ $? -eq 2 ]; then
@@ -615,14 +633,27 @@ mini_deep_suspend() {
             rc=1
             break
         fi
-        if [ "$(kobo_wake_irq_sum "$hall")" != "$irq_before" ] ||
-            [ "$(stat -c %Y "$W/lastinput" 2>/dev/null || echo 0)" != "$input_before" ] ||
-            ! sleep_wait_1s; then
+        irq_after=$(kobo_wake_irq_sum "$hall")
+        if [ "$dur" -ge 2 ] && [ "${irq_after:-0}" != "${irq_before:-0}" ]; then
+            mini_standby_log "mem wake: irq ${irq_before}->${irq_after}"
+            rc=0
+            break
+        fi
+        sleep_wait_1s
+        if [ $? -eq 2 ]; then
+            mini_standby_log 'mem wake: fifo'
+            rc=0
+            break
+        fi
+        irq_after=$(kobo_wake_irq_sum "$hall")
+        if [ "$dur" -ge 2 ] && [ "${irq_after:-0}" != "${irq_before:-0}" ]; then
+            mini_standby_log "mem wake: irq ${irq_before}->${irq_after} (after settle)"
             rc=0
             break
         fi
 
-        # Spurious RTC/PMIC wakeup without Power key or Hall cover event: re-suspend silently.
+        # Spurious RTC/PMIC wakeup or <2s bounce without a real cover-open/power FIFO event:
+        # re-suspend silently instead of lighting frontlight + Wi-Fi inside a closed cover.
         now_s=$(date +%s)
         if [ "$spurious_t0" -eq 0 ] || [ $((now_s - spurious_t0)) -gt 30 ]; then
             spurious_t0=$now_s
@@ -630,7 +661,7 @@ mini_deep_suspend() {
         else
             spurious_burst=$((spurious_burst + 1))
         fi
-        mini_standby_log "spurious mem wakeup (burst=$spurious_burst), re-suspending"
+        mini_standby_log "spurious mem wakeup (dur=${dur}s irq=${irq_before}->${irq_after} burst=$spurious_burst), re-suspending"
         if [ "$spurious_burst" -ge 5 ]; then
             mini_suspend_note 'spurious wakeup burst limit reached; keeping screensaver'
             rc=1
@@ -647,7 +678,7 @@ kobo_enter_sleep() {
     touch "$W/sleeping"
     kfb_sleep_flag_set
     if ! kobo_is_clara_mini && type lock_request >/dev/null 2>&1; then
-        lock_request
+        type lock_request >/dev/null 2>&1 && lock_request
     fi
     usleep 250000
     cur_fl=$(kobo_light_get)
@@ -664,7 +695,7 @@ kobo_enter_sleep() {
     # Charging sleep: let the WeRead speed-profile refresh run before deciding to freeze.
     # It publishes $W/weread.prof.pid (or holds weread.prof.lock mid-spawn), so
     # sleep_freeze_busy below keeps Android unfrozen until the refresh finishes.
-    if sleep_ext_power && type weread_prof_refresh_try >/dev/null 2>&1; then
+    if ! kobo_is_clara_mini && sleep_ext_power && type weread_prof_refresh_try >/dev/null 2>&1; then
         weread_prof_refresh_try sleep || true
     fi
     if ! sleep_stop_idle_mtp || sleep_freeze_busy; then
@@ -723,6 +754,7 @@ kobo_exit_sleep() {
     fi
     touch "$W/lastinput" 2>/dev/null || true
     kfb_touch_lasttouch
+    [ "${mini_watch_idle:-0}" != 1 ] || mini_idle_reset
     rm -f "$X/ctl/sleep"
     # Reset vinput slot state again after opening the sleep gate so any stale Elan resume event is cleared.
     type vinput_reset >/dev/null 2>&1 && vinput_reset thaw
@@ -734,7 +766,11 @@ kobo_exit_sleep() {
     type status_write >/dev/null 2>&1 && status_write 2>/dev/null || true
     if [ -f "$W/sleep.wifi" ]; then
         rm -f "$W/sleep.wifi"
-        ( (
+        if alive "$W/sleep.wifi.pid"; then
+            kill "$(cat "$W/sleep.wifi.pid" 2>/dev/null)" 2>/dev/null || true
+            rm -f "$W/sleep.wifi.pid"
+        fi
+        (
             if kobo_wifi_set 1; then
                 type hostnet_write >/dev/null 2>&1 && hostnet_write
                 type dns_apply >/dev/null 2>&1 && dns_apply 2>/dev/null || true
@@ -746,7 +782,10 @@ kobo_exit_sleep() {
                 type status_write >/dev/null 2>&1 && status_write 2>/dev/null || true
                 t "sleep: wifi restore failed after wakeup (state=$(kobo_wifi_state))"
             fi
-        ) </dev/null >>"$LOG" 2>&1 & )
+            rm -f "$W/sleep.wifi.pid"
+            type quick_snapshot >/dev/null 2>&1 && quick_snapshot || true
+        ) </dev/null 4>&- >>"$LOG" 2>&1 &
+        echo $! > "$W/sleep.wifi.pid"
     fi
     if [ -f "$W/sleep.bt" ]; then
         rm -f "$W/sleep.bt"
@@ -762,7 +801,75 @@ kobo_exit_sleep() {
     t "sleep: woke up and redrew screen"
 }
 
+# veradroid-input publishes contact changes with CLOCK_BOOTTIME in milliseconds.
+# Work in seconds to avoid overflowing 32-bit arithmetic on a long-running host.
+mini_input_age() {
+    local up contact stamp extra since ready last epoch rem
+    read -r up _ < "${MINI_UPTIME_FILE:-/proc/uptime}" || return 1
+    up=${up%%.*}
+    case "$up" in ''|*[!0-9]*) return 1 ;; esac
+    since=${mini_idle_floor:-0}
+    if [ -s "$W/mini.launch.ready" ] && read -r ready _ < "$W/mini.launch.ready"; then
+        ready=${ready%%.*}
+        case "$ready" in ''|*[!0-9]*) ;; *)
+            [ "$ready" -le "$up" ] && [ "$ready" -gt "$since" ] && since=$ready ;;
+        esac
+    fi
+    if [ -s "$W/input.state" ] && read -r contact stamp extra < "$W/input.state"; then
+        [ "$contact" != active=1 ] || return 1
+        [ "$contact" = active=0 ] && [ -z "$extra" ] || return 1
+        case "$stamp" in ms=*) stamp=${stamp#ms=} ;; *) return 1 ;; esac
+        case "$stamp" in ''|*[!0-9]*|0[0-9]*) return 1 ;; esac
+        rem=${stamp#"${stamp%???}"}
+        stamp=${stamp%???}; stamp=${stamp:-0}
+        # Round a partial release second up so we never sleep early.
+        case "$rem" in *[1-9]*) stamp=$((stamp + 1)) ;; esac
+        [ "$stamp" -le "$up" ] || return 1
+        [ "$stamp" -le "$since" ] || since=$stamp
+    else
+        # Older bridges only publish a timestamp on the host input file.
+        last=$(stat -c %Y "$W/lastinput" 2>/dev/null) || return 1
+        epoch=$(date +%s) || return 1
+        [ "$epoch" -ge "$last" ] || { touch "$W/lastinput"; return 1; }
+        stamp=$((up - (epoch - last)))
+        [ "$stamp" -le "$since" ] || since=$stamp
+    fi
+    mini_idle_age=$((up - since))
+    [ "$mini_idle_age" -ge 0 ]
+}
+
+mini_idle_reset() {
+    read -r mini_idle_floor _ < "${MINI_UPTIME_FILE:-/proc/uptime}" || mini_idle_floor=0
+    mini_idle_floor=${mini_idle_floor%%.*}
+}
+
+# Reuse the power FIFO timer, including the final fraction of a polling cycle.
+# Never treat a transfer, clock redraw or a compile as a new finger contact.
+mini_idle_check() {
+    local limit=$1 remaining
+    mini_idle_wait=30
+    case "$limit" in ''|0|*[!0-9]*) return 0 ;; esac
+    mini_input_age || { mini_idle_wait=5; return 0; }
+    remaining=$((limit - mini_idle_age))
+    if [ "$remaining" -gt 0 ]; then
+        [ "$remaining" -ge 30 ] || mini_idle_wait=$remaining
+        return 0
+    fi
+    # kobo_enter_sleep keeps active transfers alive, then retries the freeze.
+    # Re-read after the time check so a contact at the deadline wins.
+    mini_input_age && [ "$mini_idle_age" -ge "$limit" ] || { mini_idle_wait=1; return 0; }
+    t "sleep: idle ${limit}s reached (input age=${mini_idle_age}s)"
+    mini_standby_log "idle timeout ${limit}s (input age=${mini_idle_age}s)"
+    kobo_enter_sleep
+}
+
 sleep_watch() {
+    local mini_watch_idle=0 mini_idle_wait=30 mini_idle_floor=0
+    if kobo_is_clara_mini; then
+        mini_watch_idle=1
+        mini_idle_reset
+        t "sleep: input timer armed ($(sleep_timeout_get)s)"
+    fi
     pf=$W/power.fifo
     rm -f "$pf"
     # Keep the same authenticated inode across watcher restarts on Clara BW.
@@ -780,7 +887,8 @@ sleep_watch() {
     WD_RESTARTS=0
     while :; do
         # Recheck active transfers promptly while the screensaver is up.
-        sw_timeout=30
+        sw_timeout=$mini_idle_wait
+        mini_idle_wait=30
         [ -f "$W/saver_nofreeze" ] && sw_timeout=5
         if read -t "$sw_timeout" -r ev <&4 2>/dev/null; then
             case "$ev" in
@@ -865,13 +973,21 @@ sleep_watch() {
                     SUSPEND_BACKOFF_UNTIL=0
                     kobo_exit_sleep
                 elif ! sleep_ext_power; then
-                    SUSPEND_BACKOFF_UNTIL=$(( $(date +%s) + 120 ))
+                    if kobo_is_clara_mini; then
+                        SUSPEND_BACKOFF_UNTIL=$(( $(date +%s) + 60 ))
+                    else
+                        SUSPEND_BACKOFF_UNTIL=$(( $(date +%s) + 120 ))
+                    fi
                 fi
             fi
             continue
         fi
         # Check idle time on battery and on external power.
         to=$(sleep_timeout_get)
+        if [ "$mini_watch_idle" = 1 ]; then
+            mini_idle_check "$to"
+            continue
+        fi
         case "$to" in ''|0|*[!0-9]*) continue ;; esac
         last=$(stat -c %Y "$W/lastinput" 2>/dev/null || echo 0)
         now=$(date +%s)

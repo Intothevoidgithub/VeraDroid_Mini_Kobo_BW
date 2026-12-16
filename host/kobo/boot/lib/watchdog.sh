@@ -288,7 +288,7 @@ bat_poke_tick() {
 # Pure-shell read (zero forks when scores are already set).
 host_oom_protect() {
     [ -n "${HOST_OOM_ADJ--800}" ] || return 0
-    for ho_n in cmd watchdog sleep input epd umtprd bt bluealsa; do
+    for ho_n in cmd quick wifi.ui watchdog sleep input epd umtprd bt bluealsa; do
         [ -r "$W/$ho_n.pid" ] || continue
         read -r ho_p < "$W/$ho_n.pid" 2>/dev/null || continue
         case "$ho_p" in ''|*[!0-9]*) continue ;; esac
@@ -304,7 +304,10 @@ host_oom_protect() {
 settings_seen_stamp() { stat -c '%Y %s %i' "$1" 2>/dev/null || stat -f '%m %z %i' "$1" 2>/dev/null || true; }
 
 watchdog() {
-    # Poll every 10s while awake or running MTP, and every 60s otherwise.
+    local wd_mini=0 wd_lean=0 quiet=1
+    kobo_is_clara_mini && wd_mini=1
+    [ "$wd_mini" = 1 ] && [ ! -e "$VD/DISABLE_QUICK_PANEL" ] && wd_lean=1
+    # Poll every 10s while awake or running MTP (30s on lean Clara BW Mini), and every 60s otherwise.
     # Run the main loop every 30s awake or 60s frozen.
     # Heavy housekeeping (log_cap, oom_protect, bgnice, st_auto_tick) runs on staggered 60s/120s cadences.
     # Mutual supervision: sleep_watch restarts watchdog if it dies, eliminating a separate wd_guard shell.
@@ -323,37 +326,43 @@ watchdog() {
     rm -f "$W/ss.pid" 2>/dev/null || true
     [ -f "$SYS/settings.conf" ] && settings_seen_stamp "$SYS/settings.conf" > "$W/settings.seen" 2>/dev/null || true
     while :; do
-        _wd_interval=10
-        if { [ -f "$W/saver_frozen" ] || [ -f "$W/frozen" ]; } &&
-            ! { type usb_mtp_running >/dev/null 2>&1 && usb_mtp_running; }; then
-            _wd_interval=60
+        if [ "$wd_lean" = 1 ]; then
+            if [ -f "$W/saver_frozen" ] || [ -f "$W/frozen" ]; then _wd_interval=60; else _wd_interval=30; fi
+        else
+            _wd_interval=10
+            if { [ -f "$W/saver_frozen" ] || [ -f "$W/frozen" ]; } &&
+                ! { type usb_mtp_running >/dev/null 2>&1 && usb_mtp_running; }; then
+                _wd_interval=60
+            fi
         fi
         sleep "$_wd_interval"
         _wd_elapsed=$((_wd_elapsed + _wd_interval))
-        type usb_mtp_tick >/dev/null 2>&1 && usb_mtp_tick
-        kobo_is_charging && cur_st_chg=1 || cur_st_chg=0
-        kobo_ext_power && cur_st_ext=1 || cur_st_ext=0
-        if [ "$cur_st_ext" = 1 ] || [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/sleeping" ]; then
-            bat_detail_previous=
-            [ -s "$W/bat-detail.buf" ] && type bat_detail_flush >/dev/null 2>&1 && bat_detail_flush || true
-        fi
-        cur_st_mtp=0
-        cur_st_usb=0
-        if type usb_mtp_running >/dev/null 2>&1 && usb_mtp_running; then
-            cur_st_mtp=1
-            usb_mtp_active && cur_st_usb=1
-        fi
-        if [ "$cur_st_chg" != "$last_st_chg" ] || [ "$cur_st_ext" != "$last_st_ext" ] ||
-            [ "$cur_st_mtp" != "$last_st_mtp" ] || [ "$cur_st_usb" != "$last_st_usb" ]; then
-            last_st_chg=$cur_st_chg; last_st_ext=$cur_st_ext
-            last_st_mtp=$cur_st_mtp; last_st_usb=$cur_st_usb
-            type status_write >/dev/null 2>&1 && status_write 2>/dev/null || true
+        if [ "$wd_lean" = 0 ]; then
+            type usb_mtp_tick >/dev/null 2>&1 && usb_mtp_tick
+            kobo_is_charging && cur_st_chg=1 || cur_st_chg=0
+            kobo_ext_power && cur_st_ext=1 || cur_st_ext=0
+            if [ "$cur_st_ext" = 1 ] || [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/sleeping" ]; then
+                bat_detail_previous=
+                [ -s "$W/bat-detail.buf" ] && type bat_detail_flush >/dev/null 2>&1 && bat_detail_flush || true
+            fi
+            cur_st_mtp=0
+            cur_st_usb=0
+            if type usb_mtp_running >/dev/null 2>&1 && usb_mtp_running; then
+                cur_st_mtp=1
+                usb_mtp_active && cur_st_usb=1
+            fi
+            if [ "$cur_st_chg" != "$last_st_chg" ] || [ "$cur_st_ext" != "$last_st_ext" ] ||
+                [ "$cur_st_mtp" != "$last_st_mtp" ] || [ "$cur_st_usb" != "$last_st_usb" ]; then
+                last_st_chg=$cur_st_chg; last_st_ext=$cur_st_ext
+                last_st_mtp=$cur_st_mtp; last_st_usb=$cur_st_usb
+                type status_write >/dev/null 2>&1 && status_write 2>/dev/null || true
+            fi
         fi
         if [ -f "$W/saver_frozen" ] || [ -f "$W/frozen" ]; then sleep_for=60; else sleep_for=30; fi
         [ "$_wd_elapsed" -ge "$sleep_for" ] || continue
         _wd_elapsed=0
         _wt=$((_wt + 1))
-        bat_detail_tick "$cur_st_ext"
+        [ "$wd_lean" = 0 ] && type bat_detail_tick >/dev/null 2>&1 && bat_detail_tick "$cur_st_ext"
         _log_size=$(stat -c %s "$LOG" 2>/dev/null)
         if [ "${_log_size:-0}" -gt 262144 ]; then
             tail -c 131072 "$LOG" > "$LOG.trim" && cat "$LOG.trim" > "$LOG"
@@ -393,11 +402,11 @@ watchdog() {
                 fi
             fi
             [ -f "$X/ctl/settings.new" ] && settings_apply
-            if type wifi_ps_tick >/dev/null 2>&1 && wifi_ps_tick && [ "$_wifi_ps_changed" = 1 ]; then
+            if [ "$wd_lean" = 0 ] && type wifi_ps_tick >/dev/null 2>&1 && wifi_ps_tick && [ "$_wifi_ps_changed" = 1 ]; then
                 type status_write >/dev/null 2>&1 && status_write 2>/dev/null || true
             fi
             if [ $((_wt % 2)) -eq 0 ]; then
-                if ! kobo_is_clara_mini; then
+                if [ "$wd_mini" = 0 ]; then
                     [ -f "$W/booted" ] && type compile_watch >/dev/null 2>&1 && compile_watch
                     [ -f "$W/booted" ] && type appslim_tick >/dev/null 2>&1 && appslim_tick
                 fi
@@ -407,7 +416,13 @@ watchdog() {
             type dedup_tick >/dev/null 2>&1 && dedup_tick
             # 桌面 -700、前台微信读书主进程 -500：每个清醒 tick 都看一眼（只上调，绝不下调）
             [ -f "$W/booted" ] && [ ! -f "$W/sleeping" ] && type weread_fg_protect >/dev/null 2>&1 && weread_fg_protect
-            if [ -f "$W/booted" ] && type bgnice_tick >/dev/null 2>&1; then
+            # Keep health checks, low-memory recovery and input alive. Defer
+            # optional process scans and disk sizing while a page is loading.
+            quiet=1
+            if [ "$wd_mini" = 1 ]; then
+                [ -f "$W/mini.launch.ready" ] && mini_input_age && [ "$mini_idle_age" -ge 12 ] || quiet=0
+            fi
+            if [ "$quiet" = 1 ] && [ -f "$W/booted" ] && type bgnice_tick >/dev/null 2>&1; then
                 cur_bg_fg=
                 [ -f "$X/home/fg" ] && [ ! -L "$X/home/fg" ] &&
                     read -r cur_bg_fg < "$X/home/fg" 2>/dev/null || true
@@ -416,45 +431,47 @@ watchdog() {
                     bgnice_tick
                 fi
             fi
-            kobo_battery_read; cur_st_bat=$_KB_CAP
-            _wop=down
-            { read -r _wop < /sys/class/net/wlan0/operstate; } 2>/dev/null || _wop=down
-            _wcc=
-            { read -r _wcc < /sys/class/net/wlan0/carrier_changes; } 2>/dev/null || _wcc=
-            _wcc_due=0
-            if [ -n "$_wcc" ]; then
-                [ $((_wt % 10)) -eq 0 ] && _wcc_due=1
-            else
-                [ $((_wt % 4)) -eq 0 ] && _wcc_due=1
-            fi
-            if [ "$_wop" != "$last_st_wop" ] ||
-                { [ -n "$_wcc" ] && [ "$_wcc" != "$last_st_wcc" ]; } ||
-                { [ "$_wop" != down ] && [ -z "$last_st_ip" ]; } ||
-                [ "$_wcc_due" = 1 ]; then
-                last_st_wop=$_wop
-                last_st_wcc=$_wcc
-                if [ "$_wop" = down ]; then
-                    cur_st_ip=
+            if [ "$wd_lean" = 0 ]; then
+                kobo_battery_read; cur_st_bat=$_KB_CAP
+                _wop=down
+                { read -r _wop < /sys/class/net/wlan0/operstate; } 2>/dev/null || _wop=down
+                _wcc=
+                { read -r _wcc < /sys/class/net/wlan0/carrier_changes; } 2>/dev/null || _wcc=
+                _wcc_due=0
+                if [ -n "$_wcc" ]; then
+                    [ $((_wt % 10)) -eq 0 ] && _wcc_due=1
                 else
-                    cur_st_ip=$(kobo_wifi_ip 2>/dev/null)
+                    [ $((_wt % 4)) -eq 0 ] && _wcc_due=1
                 fi
-            else
-                cur_st_ip=$last_st_ip
-            fi
-            if type bt_is_on >/dev/null 2>&1 && bt_is_on; then
-                type bt_audio_sync >/dev/null 2>&1 && bt_audio_sync
-            fi
-            cur_st_bta=
-            [ -r "$W/bt.audio.name" ] && read -r cur_st_bta < "$W/bt.audio.name" 2>/dev/null || true
-            if [ "$cur_st_bat" != "$last_st_bat" ] || [ "$cur_st_ip" != "$last_st_ip" ] || [ "$cur_st_bta" != "${last_st_bta:-}" ]; then
-                last_st_bat=$cur_st_bat; last_st_ip=$cur_st_ip; last_st_bta=$cur_st_bta
-                type status_write >/dev/null 2>&1 && status_write 2>/dev/null || true
+                if [ "$_wop" != "$last_st_wop" ] ||
+                    { [ -n "$_wcc" ] && [ "$_wcc" != "$last_st_wcc" ]; } ||
+                    { [ "$_wop" != down ] && [ -z "$last_st_ip" ]; } ||
+                    [ "$_wcc_due" = 1 ]; then
+                    last_st_wop=$_wop
+                    last_st_wcc=$_wcc
+                    if [ "$_wop" = down ]; then
+                        cur_st_ip=
+                    else
+                        cur_st_ip=$(kobo_wifi_ip 2>/dev/null)
+                    fi
+                else
+                    cur_st_ip=$last_st_ip
+                fi
+                if type bt_is_on >/dev/null 2>&1 && bt_is_on; then
+                    type bt_audio_sync >/dev/null 2>&1 && bt_audio_sync
+                fi
+                cur_st_bta=
+                [ -r "$W/bt.audio.name" ] && read -r cur_st_bta < "$W/bt.audio.name" 2>/dev/null || true
+                if [ "$cur_st_bat" != "$last_st_bat" ] || [ "$cur_st_ip" != "$last_st_ip" ] || [ "$cur_st_bta" != "${last_st_bta:-}" ]; then
+                    last_st_bat=$cur_st_bat; last_st_ip=$cur_st_ip; last_st_bta=$cur_st_bta
+                    type status_write >/dev/null 2>&1 && status_write 2>/dev/null || true
+                fi
             fi
             [ $((_wt % 2)) -eq 0 ] && bat_poke_tick
-            [ $((_wt % 4)) -eq 0 ] && { type st_auto_tick >/dev/null 2>&1 && st_auto_tick; }
+            [ "$wd_lean" = 0 ] && [ "$quiet" = 1 ] && [ $((_wt % 4)) -eq 0 ] && { type st_auto_tick >/dev/null 2>&1 && st_auto_tick; }
         else
             BAT_POKE_T=0
         fi
-        [ $((_wt % 2)) -eq 0 ] && { type bat_log >/dev/null 2>&1 && bat_log; }
+        [ "$wd_lean" = 0 ] && [ $((_wt % 2)) -eq 0 ] && { type bat_log >/dev/null 2>&1 && bat_log; }
     done
 }

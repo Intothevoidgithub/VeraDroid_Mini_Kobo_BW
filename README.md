@@ -12,12 +12,12 @@
 
 | 模块 | 原版痛点 | 本版优化效果 |
 | :--- | :--- | :--- |
-| **下拉控制面板** | 走 `am start` 拉起 JVM 耗时 **5.2 秒**；写着「返回 Kindle」；「封面屏保」按钮无效 | 改用原生 C++ `service call` Binder 直连，下拉耗时降至 **~0.14 秒**；文案改为 **「返回 Kobo >」**；无效按钮改为 **「wifi设置」** 并置顶到 Wi-Fi 开关旁，「方向」移入更多设置 |
+| **全新极简控制面板（`QuickPanel`）** | 旧面板冗杂、拉起慢、反色易失效、无连接状态 | 仅 **17 KB** 的独立原生面板：顶栏 24h 时钟 + 电量，独立亮度/暖光滑条，底部四键支持 **Wi-Fi 实时连接状态 + 当前 SSID**、`Wi-Fi 设置`、**系统级全局反色（夜间阅读）** 和 `返回 Kobo` |
+| **右上角常驻电量角标（`BatteryHud`）** | 全屏阅读时看不到实时电量 | 内嵌轻量级右上角电量悬浮角标，完全触摸穿透、零轮询（仅电量变化时重绘），打开控制面板自动隐藏；创建 `DISABLE_BATTERY_HUD` 可一键关闭 |
 | **安卓内 Wi-Fi 管理** | 休眠唤醒后 Wi-Fi 必断网（卡 31 秒拿不到 IP）；控制面板只有开/关，无法选网或输密码 | 补齐 Clara BW MTK 芯片 `wmt_dbg` LPBK 硬件复位时序，关联成功后再跑 DHCP，唤醒 10 秒内稳连；内置仅 **15 KB** 的极简原生 **`MiniWifi`**（支持扫网、中文 SSID、调用 `VeraIME` 输密码、忘记网络、**一键「重置芯片」**，零后台常驻） |
-| **透明屏保** | Clara BW 上 `fbink-img` 缺少 MTK `hwtcon` 刷新指令，开启透明屏保不显示图片 | 改为 `fbink-img -b` 透明混合写显存 + 新版 `fbink -w -s -W GC16` MTK 刷新接力；内置 1072×1448 透明 PNG 屏保示例，合盖/按电源键直接叠在当前书页上 |
-| **待机深度休眠** | 编译锁泄漏导致无法冻结 Android 与挂起，待机一晚掉电可达 60% | 修复 `sleep_transfer_busy()` 锁检测并增强 MTK `mem` 挂起重试与误唤醒重睡；实测息屏 3–4 秒即进入真 `mem` 深度休眠 |
-| **流畅度与墨水屏去手机化** | 单核 1 GHz / 448 MB RAM 卡顿、保留手机动画/传感器/自检逻辑 | 离线清理手机向动画/传感器/Daydream/验证器配置；声明墨水屏无手机硬件特性；调优 MT8113T `interactive` 升频策略与 `30 Hz` VSYNC；保持 16 阶灰度清晰波形（封面与文字清晰无残缺）；保护控制面板进程防杀；屏蔽腾讯远程配置噪声域名 |
-| **官方 APK 无痛升级** | 升级微信读书后退回解释执行变卡 | **绝不修改/重打包微信读书 APK（纯官方包防封号）**；升级新版官方 APK 放入 `apps/` 后自动覆盖安装、重新应用组件精简，并在积累热点后自动触发一次性 `speed-profile` 编译 |
+| **透明屏保与真深度休眠** | `fbink-img` 缺 MTK 刷新指令不显图；锁泄漏或挂起失败引发假唤醒，待机掉电极快 | `fbink-img -b` + 新版 `fbink GC16` 接力实现透明屏保叠书页；修复锁检测、Wi-Fi 竞态与挂起失败假唤醒循环，实测连续深度待机 **13.8 小时仅掉电 1%** |
+| **评论区字库补全与墨色调优** | 精简镜像缺 emoji/符号字库导致评论区 `□` 方块；线性对比度 + 长全刷间隔导致字色偏淡不匀 | 内置开源黑白矢量 `NotoEmoji` + `NotoSansSymbols2` 自动补全系统回退字库；调优 `KFB_CONTRAST=1.25 / KFB_FLASH=6 / KFB_SETTLE=25` 让墨水屏文字笔画更均匀深黑；同步启用系统级 24 小时制（微读自动同步） |
+| **宿主极致精简与流畅度** | 单核 1 GHz / 448 MB RAM 后台轮询频繁、保留手机向逻辑 | 跳过加载 7 个闲置旧面板/蓝牙/MTP/统计模块，看门狗唤醒降频 67%（30s）；离线清理手机向动画/传感器配置；原生 Binder 极速拉起微读与面板；保留 `:seg` 防开书卡顿 |
 
 ---
 
@@ -33,10 +33,10 @@
 ## 一次性全量安装教程（3 步完成）
 
 ### 第 1 步：下载全量包并解压
-前往本仓库 [Releases](https://github.com/Intothevoidgithub/VeraDroid_Mini_Kobo_BW/releases) 下载 `VeraDroid-ClaraBW-Mini-v0.2.0-full.zip`，在电脑上解压。
+前往本仓库 [Releases](https://github.com/Intothevoidgithub/VeraDroid_Mini_Kobo_BW/releases) 下载 `VeraDroid-ClaraBW-Mini-v0.3.0-full.zip`，在电脑上解压。
 
 解压后会看到：
-- `.adds/`（包含 NickelMenu 入口、完整 Android 7.1.1 底座、优化脚本、15 KB `MiniWifi.apk`、内置透明屏保图）
+- `.adds/`（包含 NickelMenu 入口、完整 Android 7.1.1 底座、优化脚本、`QuickPanel.apk`、`MiniWifi.apk`、黑白 emoji/符号回退字库、内置透明屏保图）
 - `install-macos.sh`（macOS / Linux 一键安装脚本）
 - `install-windows.ps1`（Windows 一键安装脚本）
 
@@ -69,41 +69,33 @@
 ### 第 3 步：首次启动
 1. **安全弹出 USB** 并拔线（如在 Kobo 原系统已连好 Wi-Fi 更佳）；
 2. 在 Kobo 主界面打开右下角 **NickelMenu → `Mini - 微信读书`**；
-3. 首次启动会自动创建约 2 GiB 的独立 ext4 系统镜像，并自动安装 `MiniWifi.apk` 与 `WeRead.apk`，耗时约 **2–4 分钟**，请保持开盖等待进度条完成进入微信读书。
+3. 首次启动会自动创建约 2 GiB 的独立 ext4 系统镜像，并自动安装 `QuickPanel.apk`、`MiniWifi.apk` 与 `WeRead.apk`，耗时约 **2–4 分钟**，请保持开盖等待进度条完成进入微信读书。
 
 ---
 
-## 重点说明：微信读书预编译（为什么刚装完偏卡、何时变流畅？）
+## 预编译策略
 
-Kobo Clara BW 为单核 1.0 GHz 处理器，Android 7.1.1 下刚装好的微信读书默认处于解释执行（`interpret-only`），必须经过一次 ART `speed-profile` 预编译把热点代码编译成本地机器码后才会真正流畅。完整过程如下：
+Mini 复用 Android 已有的编译结果。正常启动、阅读和充电休眠时，Mini 不会主动强制编译微信读书，也不再于启动后定时编译面板、输入法和 Wi-Fi 工具。
 
-1. **第 1 次启动（装机阶段）：默认不立刻预编译微信读书**
-   - 首次启动主要负责建盘、安装 `MiniWifi.apk` 和 `WeRead.apk`，并对极小的系统组件（`MiniStub`、`VeraIME`、`MiniWifi`）做几秒钟的 AOT 编译；
-   - 此时直接进入微信读书**会感觉明显卡顿**，这是完全正常的，请先正常登录账号、打开书架并翻看几页书（让 Android ART 收集你的真实高频热点代码）。
-2. **自动触发一次性预编译（推荐，零手动操作）**
-   - 当你在微信读书里正常使用几分钟（ART 收集到 ≥ 4 KB 的实时热点 `primary.prof`）后，**退出返回 Kobo，下一次重新进入 `Mini - 微信读书` 时**（需接通电源或电量 ≥ 30%），系统会自动在启动阶段触发一次性的 `speed-profile` 预编译；
-   - 如果你用的是与内置热点匹配的官方 **2.1.2 (`10245900`)** APK，系统还会自动合并内置热点，覆盖更多常用页面。
-3. **也可以手动提前触发**
-   - 若你使用的是官方 2.1.2 APK，希望不等下一次自动触发就直接编译：连上 USB，在 `KOBOeReader/.adds/Veradroid-ClaraBW-Mini/` 下新建一个空文件 **`COMPILE_WEREAD_ONCE`**（要求接通电源或电量 ≥ 50%），弹出 USB 重新进入 `Mini - 微信读书` 即可立刻开始编译。
-4. **预编译时长与注意事项（务必仔细看）**
-   - ⏱️ **耗时**：单核 CPU 编译大型 APK 较慢，**保守预计需要 10 分钟左右**（期间启动进度条可能会停留较久，并非死机）；
-   - 🔋 **电量与防中断**：建议**插着充电线**进行，或保证电量充足；**编译期间请保持开盖，切勿合盖休眠、切勿长按电源键强退或断电**，耐心等待它自动完成并弹出微信读书界面；
-   - ✅ **如何确认编译已生效**：一次编译完成后永久生效（直到你主动升级新版微信读书 APK）。连上 USB 查看 `.adds/Veradroid-ClaraBW-Mini/logs/performance.log`，若看到 `art=speed-profile` 即表示预编译已成功启用，之后打开书与翻页流畅度会有明显改善。
+如果当前 APK 尚无可用的预编译代码，可以在 `.adds/Veradroid-ClaraBW-Mini/` 下手动创建空文件 `COMPILE_WEREAD_ONCE`。保持电量充足并开盖，启动 Mini 后可能需要等待 10 分钟。已有 `speed-profile`、`speed` 或 `everything` 时自动跳过。微读在编译期间重新运行、内存不足或超时都可能导致中止。默认不需要此步骤。
+
+`logs/performance.log` 记录当前模式。若主动触发过编译，需同时检查 `logs/weread-compile.log` 中本轮是否有 `-> ok` 和 `Success`，失败后仍可能看到旧模式。
 
 ---
 
 ## 日常使用指南
 
 ### 1. 手势与控制面板
-- **顶部边缘下滑**：极速呼出控制面板（约 0.14 秒），主行直接包含：
-  - `反色` / `全刷` / **`wifi设置`** / **`Wi-Fi 开关`**
-  - 底部按钮：**`返回 Kobo >`**（也可长按实体电源键约 1.5 秒直接返回 Kobo）
-  - 点击「更多设置 +」可调节「方向：竖屏 / 横屏」「透明屏保」「翻页动画」等
-- **底部正中上滑**：Android 返回键（退出书页 / 关闭弹窗）
-- **合盖 / 短按电源键**：叠加显示透明屏保，3–4 秒后自动冻结 Android 并进入 `mem` 真深度休眠
+- **从顶部下滑**打开简版控制面板（顶栏显示 24 小时制时间与电量）。点按或左右拖动两条细线调节亮度和暖光，点右上角 × 或面板下方关闭。
+- **沿屏幕边缘上下滑动**仍可调节前光。默认竖屏左侧调暖光，右侧调亮度。
+- 底部四键：**Wi-Fi 已连 / 未连 / 切换中 / 关**（已连时下方显示当前 Wi-Fi 名称，点击开关 Wi-Fi）、**Wi-Fi 设置**（打开选网工具）、**反色 开 / 关**（一键切换系统级夜间黑底白字并全刷清残影）、**返回 Kobo**（或长按电源键约 1.5 秒强制返回）。
+- **右上角常驻电量角标**：默认自动开启，完全触摸穿透，下拉面板时自动避让；如需关闭，在 `.adds/Veradroid-ClaraBW-Mini/` 下新建空文件 `DISABLE_BATTERY_HUD` 即可。
+- **底部正中上滑**：Android 返回键（退出书页 / 关闭弹窗）。
+- **自动休眠**默认从微读就绪、唤醒或最近一次松开屏幕开始计时。15 分钟无触控后关闭前光，显示屏保。时钟刷新和后台同步不会延长计时。手指仍按在屏幕上时暂缓。
+- **合盖或短按电源键**可以立即进入同一套休眠流程。传输或安装期间先显示屏保，任务结束后再冻结 Android。断开 USB 且硬件允许时进入 `mem` 挂起。开盖或短按电源键唤醒。
 
 ### 2. 在安卓内选 Wi-Fi & 解决 Kobo Wi-Fi 假死
-1. 顶部下滑打开控制面板 → 点 **`wifi设置`**，即可打开极简原生的「Wi-Fi 连接管理」；
+1. 顶部下滑打开控制面板 → 点 **`Wi-Fi 设置`**，即可打开极简原生的「Wi-Fi 连接管理」；
 2. 点击已保存网络直接连接；点击新网络自动唤起 `VeraIME` 键盘输入密码（支持中文 Wi-Fi 名与隐藏网络「手动添加」）；长按已保存网络可改密码或忘记；
 3. 如果 Kobo 的 MTK Wi-Fi 芯片出现搜不到或顽固连不上的情况，直接点上方 **「重置芯片」**（会执行完整的硬件级 LPBK 复位并重新扫描）；
 4. 用完点右上角 **「返回阅读」** 即立刻退出并释放内存，平时零后台驻留。
@@ -115,12 +107,12 @@ Kobo Clara BW 为单核 1.0 GHz 处理器，Android 7.1.1 下刚装好的微信�
   ```sh
   python3 tools/install/make-transparent-saver.py input.png custom_transparent.png --align bottom-right
   ```
-- 如不想使用透明屏保，在控制面板「更多设置」里关闭「透明屏保」即可回退普通壁纸模式。
+- 要切换屏保模式，可临时启用下文的备用面板，在「更多设置」里更改。
 
 ### 4. 以后怎么无痛升级官方微信读书？
 1. 返回 Kobo 连上 USB，把新版本**纯官方**微信读书墨水屏版 APK 重命名为 `WeRead.apk`，放入 `.adds/Veradroid-ClaraBW-Mini/apps/WeRead.apk`；
 2. 弹出 USB 重新进入 `Mini - 微信读书`，系统会自动覆盖安装（**保留登录态与本地书架**）、自动清理安装包并重新应用组件精简；
-3. 正常阅读翻页几分钟积累热点后，下次重新进入 `Mini - 微信读书` 时会自动触发一次性 `speed-profile` 预编译（保守预计 10 分钟左右，期间请保持开盖不中断），编译完成后即可恢复流畅。
+3. 正常进入微读即可。升级后是否预编译可参考上文。
 
 ---
 
@@ -133,7 +125,7 @@ Kobo Clara BW 为单核 1.0 GHz 处理器，Android 7.1.1 下刚装好的微信�
 - **Q：如果某次休眠后难以唤醒怎么排查？**
   - 可查看 `.adds/Veradroid-ClaraBW-Mini/logs/standby.log` 与 `veradroid.log`。如需临时禁用 `mem` 深睡，可在 `.adds/Veradroid-ClaraBW-Mini/` 创建空文件 `DISABLE_MINI_SUSPEND`。
 - **Q：想换回原版控制面板怎么办？**
-  - 控制面板覆写是非破坏性的，删除 `.adds/Veradroid-ClaraBW-Mini/boot/MiniStub-kobo.apk` 即可立刻还原原版 `MiniStub`。
+  - 在 `.adds/Veradroid-ClaraBW-Mini/` 新建空文件 `DISABLE_QUICK_PANEL`，下次启动就使用旧的 Kobo 面板。删除此标记可恢复简版。新面板未安装或校验失败时也会使用旧面板。
 - **Q：如何彻底卸载？**
   - 返回 Kobo 连接 USB，删除 `.adds/Veradroid-ClaraBW-Mini/` 和 `.adds/nm/veradroid_clara_bw_mini` 即可，不残留任何原系统改动。
 
@@ -141,7 +133,9 @@ Kobo Clara BW 为单核 1.0 GHz 处理器，Android 7.1.1 下刚装好的微信�
 
 ## 进阶：从源码自行构建（开发者）
 
-本仓库包含全部宿主脚本、`MiniWifi` Java 源码（`android/MiniWifi/`）、显示桥源码（`display/`）和构建脚本（`tools/kobo/`）。如需从上游源码重新装配：
+简版面板源码位于 `android/QuickPanel/`。如需重建，设置 `JAVA_HOME`（JDK 17）、`ANDROID_JAR`（API 25 的 android.jar）和 `BUILD_TOOLS`（Android Build Tools 34 目录），运行 `sh tools/kobo/build-quick-panel.sh`。首次构建会生成独立签名密钥，默认保存在 `build/quick-signing/`。请私下备份，升级面板时复用，不要提交或发布私钥。构建输出的 `QuickPanel.apk` 与 `boot/QuickPanel.sha256` 需要配套使用。
+
+以下命令从上游发行包组装 Mini。
 
 ```sh
 INPUTS="/path/to/downloads"

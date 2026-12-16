@@ -100,8 +100,13 @@ def assemble(host_tools: Path, mini_bundle: Path, epd: Path, output: Path,
         verify_rootfs(rootfs)
         (target / "CLARA_BW_MINI").touch()
         (target / "CLARA_BW_EXPERIMENTAL").touch()
-        (target / "VERSION").write_text(f"0.2.0-clara-bw-mini-{build}\n")
+        (target / "VERSION").write_text(f"0.3.0-clara-bw-mini-{build}\n")
         (target / "apps").mkdir(exist_ok=True)
+        quick = PORT / "device/QuickPanel.apk"
+        if quick.is_file():
+            if sha256(quick) != (target / "boot/QuickPanel.sha256").read_text().strip():
+                raise ValueError("Rebuild the panel and its hash together")
+            shutil.copyfile(quick, target / "apps/QuickPanel.apk")
         mini_wifi = PORT / "device/MiniWifi.apk"
         if mini_wifi.is_file():
             shutil.copyfile(mini_wifi, target / "apps/MiniWifi.apk")

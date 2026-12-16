@@ -198,6 +198,12 @@ bgnice_tick() {
     zy=${BGNICE_ZY:-}
     fg_now=
     [ -f "$X/home/fg" ] && [ ! -L "$X/home/fg" ] && read -r fg_now < "$X/home/fg" 2>/dev/null || true
+    # Mini has no VeraHome foreground feed. Exempt the reader helper
+    # without assuming the IME and panel are in the background.
+    local keep_seg=0
+    if [ "$fg_now" = com.tencent.weread.eink ] || { [ -z "$fg_now" ] && kobo_is_clara_mini; }; then
+        keep_seg=1
+    fi
     # 记过的进程：没了就删记录；adj 变小了（或关掉了）就放回
     for f in "$W"/bgnice/*; do
         [ -f "$f" ] || continue
@@ -205,7 +211,7 @@ bgnice_tick() {
         [ -d "/proc/$bp" ] || { rm -f "$f"; continue; }
         { read -r badj < "/proc/$bp/oom_score_adj"; } 2>/dev/null || badj=
         if [ "$bn" = 0 ] || [ -z "$badj" ] || [ "$badj" -lt "$ba" ] 2>/dev/null || {
-            [ "$fg_now" = "com.tencent.weread.eink" ] && {
+            [ "$keep_seg" = 1 ] && {
                 cm=
                 { read -r cm < "/proc/$bp/cmdline"; } 2>/dev/null || true
                 [ "${cm%% *}" = "com.tencent.weread.eink:seg" ]
@@ -242,7 +248,7 @@ bgnice_tick() {
             cm=${cm%% *}
             case "$cm" in
                 com.tencent.weread.eink:seg)
-                    [ "$fg_now" = "com.tencent.weread.eink" ] && continue ;;
+                    [ "$keep_seg" = 1 ] && continue ;;
                 android.process.media)
                     { read -r madj < "$d/oom_score_adj"; } 2>/dev/null || madj=0
                     if [ "${madj:-0}" -ge 800 ] 2>/dev/null; then

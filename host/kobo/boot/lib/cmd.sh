@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Host command listener ($X/ctl/cmd) for VeraDroid on Kobo Libra 2.
 
+[ ! -f "$VD/boot/lib/quickpanel.sh" ] || . "$VD/boot/lib/quickpanel.sh"
+
 input_launch_uncap() {
     [ -p "$W/inject" ] && alive "$W/input.pid" || return 0
     (
@@ -612,14 +614,10 @@ offlineupd_worker() { # apply|force
 
 mini_panel_open() {
     local result in_pref
-    if [ -f "$W/mini.trial.wait" ]; then
-        rm -f "$W/mini.trial.wait"
-        : > "$W/mini.trial.go"
-        t 'mini: user finished WeRead baseline'
-        return 0
-    fi
     t 'mini: control panel requested'
     input_launch_uncap
+    if type quick_open >/dev/null 2>&1 && quick_open; then return 0; fi
+    t 'mini: using original MiniPanel'
     # Fast path: native C++ /system/bin/service Binder call (START_ACTIVITY_TRANSACTION=3, ~30ms, no JVM).
     in_pref=$(vd_in 2>/dev/null || true)
     if [ -n "$in_pref" ]; then
